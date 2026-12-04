@@ -127,7 +127,7 @@ func TestDelegationFollowsTheGates(t *testing.T) {
 	}
 	developer := []string{"delegate", "-role", "developer", "-task", "1", "-catalog", catalog, "-brief-dir", briefs, "-context", "-"}
 
-	mustOK(run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-77", "-title", "Exportar reporte", "-repo", "evnestjs"))
+	mustOK(run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-77", "-title", "Exportar reporte", "-repo", "api"))
 
 	// El triaje trabaja sin compuertas; construir no.
 	mustOK(sq("Lee la tarea AI-77.", "delegate", "-role", "linear-ops", "-catalog", catalog, "-brief-dir", briefs, "-context", "-"))

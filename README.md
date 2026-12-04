@@ -71,7 +71,7 @@ sq policy check -action merge -issue AI-12 -lines 120 -files src/a.go,db/migrati
 ## Instalación
 
 ```sh
-make install                      # compila e instala sq en $GOPATH/bin
+make install                      # compila e instala sq en $(go env GOPATH)/bin (agrégalo al PATH)
 mkdir -p ~/.squadron
 cp squadron.example.yaml ~/.squadron/squadron.yaml
 sq config validate

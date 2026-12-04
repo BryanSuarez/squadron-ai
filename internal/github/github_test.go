@@ -90,8 +90,8 @@ func TestChecksSummary(t *testing.T) {
 }
 
 func TestParseRef(t *testing.T) {
-	repo, n, err := ParseRef("Evaluar/ev-cap-nuxt-2.0#2698")
-	if err != nil || repo != "Evaluar/ev-cap-nuxt-2.0" || n != 2698 {
+	repo, n, err := ParseRef("acme/web-app#2698")
+	if err != nil || repo != "acme/web-app" || n != 2698 {
 		t.Fatalf("repo = %q, n = %d, err = %v", repo, n, err)
 	}
 	for _, bad := range []string{"AI-611", "acme/app", "acme/app#", "#12"} {
