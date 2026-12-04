@@ -14,7 +14,7 @@ Explica brevemente lo que hiciste y termina **siempre** con un bloque ```json qu
 Campos comunes:
 
 - `status`: `ok`, `blocked` o `failed`.
-- `summary`: una o dos frases con el resultado.
+- `summary`: el resultado. Breve en general; si tu entregable es un mapa, un análisis o un informe, va completo aquí.
 - `evidence`: comandos que corriste y su resultado (por ejemplo `"go test ./... → ok (42 pruebas)"`).
 - `risks`: lo que podría salir mal o quedó fuera de alcance.
 - `questions`: lo que solo el humano puede decidir.

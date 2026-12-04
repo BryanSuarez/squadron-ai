@@ -90,6 +90,10 @@ roles:
     description: Revisa SQL, índices, planes de consulta y que las migraciones sean reversibles.
     profile: reasoning-high
     kind: review
+  data-analyst:
+    description: Responde preguntas de negocio leyendo datos con consultas de solo lectura y entrega cifras verificables.
+    profile: reasoning-high
+    kind: research
   browser-qa:
     description: Prueba el flujo en la app y deja capturas como evidencia.
     profile: standard
@@ -130,6 +134,39 @@ roles:
     description: Convierte las correcciones del humano en reglas para no repetirlas.
     profile: standard
     kind: general
+
+# Roles que pueden trabajar antes de que el humano apruebe el entendimiento
+# de la tarea: leen y aclaran, no construyen.
+triage_roles: [linear-ops, code-explorer, product-analyst]
+
+# Tipos de entregable. Lo primero que hace el tech lead es clasificar la tarea
+# (sq task classify): el tipo decide qué roles pueden trabajar en ella y con
+# cuánta autonomía. sq bloquea cualquier delegación a un rol fuera del tipo.
+#
+# Autonomía: 0 copiloto (apruebas entendimiento, plan, entrega y despliegue),
+# 1 supervisado (entendimiento, plan y despliegue), 2 autónomo (entendimiento;
+# lo demás solo si la política escala). Súbela cuando `sq trust` lo sugiera.
+task_types:
+  report:
+    description: Spike, investigación o informe con datos. Se entrega un informe; no se escribe código.
+    roles: [data-analyst, reviewer, documenter, critic]
+    autonomy: 0
+  code:
+    description: Funcionalidad o cambio en uno o varios repos que termina en un PR.
+    roles: [architect, planner, critic, developer, test-engineer, data-specialist, reviewer, security, browser-qa, performance, documenter, release-manager, post-deploy-watcher]
+    autonomy: 0
+  bug:
+    description: Corregir un error reportado; primero se reproduce y se encuentra la causa.
+    roles: [bug-triage, planner, developer, test-engineer, reviewer, security, browser-qa, documenter, release-manager, post-deploy-watcher]
+    autonomy: 0
+  config:
+    description: Configuración, infraestructura, permisos o despliegues sin lógica nueva.
+    roles: [planner, developer, reviewer, security, release-manager, post-deploy-watcher]
+    autonomy: 0
+  review:
+    description: Revisar el PR de un colaborador del equipo.
+    roles: [team-pr-reviewer, reviewer, security, mentor]
+    autonomy: 0
 
 # Cuándo la squad se detiene y consulta al humano.
 policy:

@@ -14,6 +14,9 @@ roles:
     description: Orquesta la squad.
     profile: reasoning-high
     kind: general
+task_types:
+  code:
+    roles: [tech-lead]
 policy:
   plan_approval_sizes: [L, XL]
 `
@@ -52,7 +55,7 @@ policy:
 	if err == nil {
 		t.Fatal("se esperaba error")
 	}
-	for _, want := range []string{"version 2", `perfil "vacio"`, `perfil "roto"`, `"no-existe" no existe`, `kind "programar"`, "GIGANTE"} {
+	for _, want := range []string{"no hay task_types", "version 2", `perfil "vacio"`, `perfil "roto"`, `"no-existe" no existe`, `kind "programar"`, "GIGANTE"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("falta %q en:\n%v", want, err)
 		}
@@ -76,11 +79,42 @@ roles:
     profile: fast
     kind: general
     requires: [linear]
+task_types:
+  report:
+    roles: [linear-ops]
 `
 	if _, err := Parse([]byte(cfg)); err == nil || !strings.Contains(err.Error(), `tiene "linear"`) {
 		t.Fatalf("se esperaba error por herramienta sin proveedor, got %v", err)
 	}
 	if _, err := Parse([]byte(cfg + "provider_tools:\n  codex: [linear]\n")); err != nil {
 		t.Fatal(err)
+	}
+}
+
+func TestTaskTypesAreValidated(t *testing.T) {
+	cfg := `
+version: 1
+profiles:
+  fast: [codex/gpt-6.2-astra@low]
+roles:
+  dev:
+    profile: fast
+    kind: implementation
+triage_roles: [fantasma]
+task_types:
+  code:
+    roles: [dev, otro]
+    autonomy: 3
+  vacio:
+    roles: []
+`
+	_, err := Parse([]byte(cfg))
+	if err == nil {
+		t.Fatal("se esperaba error")
+	}
+	for _, want := range []string{`triage_roles: el rol "fantasma"`, `task_types.code: el rol "otro"`, "autonomy 3", "task_types.vacio: sin roles"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("falta %q en:\n%v", want, err)
+		}
 	}
 }

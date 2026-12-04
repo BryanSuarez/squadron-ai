@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/gate"
 	"github.com/BryanSuarez/squadron-ai/internal/models"
 	"github.com/BryanSuarez/squadron-ai/internal/policy"
 	"github.com/BryanSuarez/squadron-ai/internal/store"
@@ -23,7 +24,7 @@ import (
 // Version se completa al compilar con -ldflags "-X ...cli.Version=v0.1.0".
 var Version = "dev"
 
-const usage = `sq — SquadronAI: un escuadrón de agentes de IA especializados.
+const helpText = `sq — SquadronAI: un escuadrón de agentes de IA especializados.
 
 Uso:
   sq version
@@ -33,7 +34,14 @@ Uso:
   sq task add -kind issue|pr-review -ref R -title T [-repo X]
   sq task list [-all]
   sq task show -id N
-  sq task move -id N -to ESTADO [-note TEXTO]
+  sq task classify -id N -type TIPO -note POR_QUE   tipo de entregable (report, code, bug…)
+  sq task move -id N -to ESTADO [-note TEXTO]       respeta las compuertas
+  sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | merge | deploy
+  sq gate approve|reject -task N -gate G -quote "palabras del humano"
+  sq gate status -task N
+  sq usage scan [-since 48h]                 lee el consumo de Claude y Codex
+  sq usage report [-ref AI-611]
+  sq trust                                   confianza y nivel sugerido por tipo
   sq step add -task N -role R -provider P -model M -status ok|rejected|failed [-cost USD] [-duration 3m] [-summary TEXTO]
 
   sq roles list                              el escuadrón y sus instrucciones
@@ -56,10 +64,10 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case err == nil:
 		return 0
 	case errors.Is(err, flag.ErrHelp):
-		fmt.Fprint(stdout, usage)
+		fmt.Fprint(stdout, helpText)
 		return 0
 	case errors.Is(err, errUsage):
-		fmt.Fprintf(stderr, "sq: %v\n\n%s", err, usage)
+		fmt.Fprintf(stderr, "sq: %v\n\n%s", err, helpText)
 		return 2
 	case errors.Is(err, errReported):
 		return 1 // la salida JSON ya explica el problema
@@ -105,6 +113,22 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.taskMove(ctx, rest)
 	case "step add":
 		return a.stepAdd(ctx, rest)
+	case "task classify":
+		return a.taskClassify(ctx, rest)
+	case "gate propose":
+		return a.gatePropose(ctx, rest)
+	case "gate approve":
+		return a.gateDecide(ctx, rest, true)
+	case "gate reject":
+		return a.gateDecide(ctx, rest, false)
+	case "gate status":
+		return a.gateStatus(ctx, rest)
+	case "usage scan":
+		return a.usageScan(ctx, rest)
+	case "usage report":
+		return a.usageReport(ctx, rest)
+	case "trust":
+		return a.trust(ctx, rest)
 	case "roles list":
 		return a.rolesList(rest)
 	case "delegate":
@@ -219,7 +243,7 @@ func (a app) modelsResolve(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := resolveRole(c, *role, r, *avoid, data)
+	res, err := resolveRole(c, *role, r, *avoid, "", data)
 	if err != nil {
 		return err
 	}
@@ -357,11 +381,20 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"task": t, "events": events, "costUsd": cost})
+	gates, err := s.Gates(ctx, *id)
+	if err != nil {
+		return err
+	}
+	tokens, err := s.Usage(ctx, t.Ref)
+	if err != nil {
+		return err
+	}
+	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": cost})
 }
 
 func (a app) taskMove(ctx context.Context, args []string) error {
 	fs := flags("task move")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
 	dbPath := fs.String("db", "", "ruta de la base")
 	id := fs.Int64("id", 0, "id de la tarea")
 	to := fs.String("to", "", "estado destino")
@@ -376,11 +409,26 @@ func (a app) taskMove(ctx context.Context, args []string) error {
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
 	s, err := openStore(ctx, *dbPath)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
+	current, err := s.Task(ctx, *id)
+	if err != nil {
+		return err
+	}
+	gates, err := s.GateStatus(ctx, *id)
+	if err != nil {
+		return err
+	}
+	if err := gate.CheckMove(c, current.Kind, current.Type, st, gates); err != nil {
+		return fmt.Errorf("tarea %s: %w", current.Ref, err)
+	}
 	t, err := s.MoveTask(ctx, *id, st, *note)
 	if err != nil {
 		return err

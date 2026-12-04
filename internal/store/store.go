@@ -22,7 +22,10 @@ import (
 //go:embed schema.sql
 var schemaV1 string
 
-var migrations = []string{schemaV1}
+//go:embed schema_v2.sql
+var schemaV2 string
+
+var migrations = []string{schemaV1, schemaV2}
 
 var ErrNotFound = errors.New("no existe")
 
@@ -79,6 +82,7 @@ func (s *Store) migrate(ctx context.Context) error {
 type Task struct {
 	ID        int64      `json:"id"`
 	Kind      task.Kind  `json:"kind"`
+	Type      string     `json:"type,omitempty"` // tipo de entregable: report, code, bug…
 	Ref       string     `json:"ref"`
 	Title     string     `json:"title"`
 	Repo      string     `json:"repo,omitempty"`
@@ -234,7 +238,7 @@ type querier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
 
-const taskSelect = `SELECT id, kind, ref, title, repo, state, created_at, updated_at FROM tasks`
+const taskSelect = `SELECT id, kind, type, ref, title, repo, state, created_at, updated_at FROM tasks`
 
 func (s *Store) taskBy(ctx context.Context, q querier, where string, arg any) (Task, error) {
 	t, err := scanTask(q.QueryRowContext(ctx, taskSelect+" WHERE "+where, arg))
@@ -249,7 +253,7 @@ type scanner interface{ Scan(dest ...any) error }
 func scanTask(row scanner) (Task, error) {
 	var t Task
 	var created, updated int64
-	if err := row.Scan(&t.ID, &t.Kind, &t.Ref, &t.Title, &t.Repo, &t.State, &created, &updated); err != nil {
+	if err := row.Scan(&t.ID, &t.Kind, &t.Type, &t.Ref, &t.Title, &t.Repo, &t.State, &created, &updated); err != nil {
 		return Task{}, err
 	}
 	t.CreatedAt, t.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)

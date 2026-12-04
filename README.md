@@ -50,7 +50,7 @@ sq models resolve -role reviewer -avoid codex < catalogo.json
 |---|---|
 | Mando | tech-lead, product-analyst, architect, planner, critic, linear-ops |
 | Construcción | code-explorer, developer, test-engineer |
-| Calidad | reviewer, security, data-specialist, browser-qa, performance |
+| Calidad | reviewer, security, data-specialist, data-analyst, browser-qa, performance |
 | Entrega | release-manager, post-deploy-watcher, documenter, bug-triage |
 | Equipo | team-pr-reviewer, mentor, knowledge-curator |
 
@@ -132,6 +132,27 @@ política, ciclo de vida de tareas y estado en SQLite.
 contratos de respuesta validados, encargos listos para `delegate_task`,
 herramientas por proveedor y skills (`squadron-tech-lead`,
 `squadron-pr-review`, `preparar-pr`).
+
+**Fase 3 — confianza y eficiencia (hecho):**
+
+- **Tipo de entregable** (`sq task classify`): report, code, bug, config o
+  review. El tipo decide qué roles pueden trabajar; `sq` bloquea el resto (un
+  spike no puede llegar a un desarrollador).
+- **Compuertas humanas** (`sq gate propose | approve | reject`): el
+  entendimiento de la tarea se aprueba siempre antes de construir; plan,
+  entrega, merge y despliegue según el nivel. Cada decisión guarda las palabras
+  del humano.
+- **Niveles de autonomía** por tipo (0 copiloto, 1 supervisado, 2 autónomo) y
+  `sq trust`, que sugiere subir o bajar el nivel según las correcciones
+  registradas. Nunca cambia el nivel solo.
+- **Consumo real** (`sq usage scan | report`): tokens y minutos por tarea, rol
+  y modelo, leídos de los registros de Claude Code y Codex.
+- **Encargos en archivo**: `sq delegate` deja el encargo en
+  `~/.squadron/briefs/` y el agente recibe un puntero corto; `-effort` ajusta el
+  razonamiento al tamaño de la tarea.
+
+Limitación conocida: las aprobaciones las registra el tech lead con la cita
+del humano; `sq` no puede distinguir quién ejecutó el comando.
 
 Siguiente:
 

@@ -63,7 +63,7 @@ func TestTaskLifecycleThroughCLI(t *testing.T) {
 	db := filepath.Join(t.TempDir(), "sq.db")
 	steps := [][]string{
 		{"task", "add", "-db", db, "-kind", "pr-review", "-ref", "BryanSuarez/app#7", "-title", "Arreglar login"},
-		{"task", "move", "-db", db, "-id", "1", "-to", "reviewing"},
+		{"task", "move", "-config", exampleConfig, "-db", db, "-id", "1", "-to", "reviewing"},
 		{"step", "add", "-db", db, "-task", "1", "-role", "team-pr-reviewer", "-provider", "codex", "-model", "gpt-6.2-sol", "-status", "ok", "-cost", "6.5"},
 	}
 	for _, args := range steps {
@@ -84,7 +84,7 @@ func TestTaskLifecycleThroughCLI(t *testing.T) {
 		}
 	}
 
-	if r := run(t, "", "task", "move", "-db", db, "-id", "1", "-to", "deploying"); r.code != 1 || !strings.Contains(r.stderr, "no se puede pasar") {
+	if r := run(t, "", "task", "move", "-config", exampleConfig, "-db", db, "-id", "1", "-to", "deploying"); r.code != 1 || !strings.Contains(r.stderr, "no se puede pasar") {
 		t.Fatalf("code %d: %s", r.code, r.stderr)
 	}
 }
@@ -104,19 +104,62 @@ func TestUsageErrors(t *testing.T) {
 	}
 }
 
-func TestDelegateBuildsTheWholePayload(t *testing.T) {
-	db := filepath.Join(t.TempDir(), "sq.db")
+func TestDelegationFollowsTheGates(t *testing.T) {
+	dir := t.TempDir()
+	db, briefs := filepath.Join(dir, "sq.db"), filepath.Join(dir, "briefs")
 	catalog := "../models/testdata/capabilities.json"
-	if r := run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-77", "-title", "Exportar reporte", "-repo", "evnestjs"); r.code != 0 {
-		t.Fatal(r.stderr)
+	sq := func(stdin string, args ...string) cmdResult {
+		t.Helper()
+		return run(t, stdin, append(args, "-config", exampleConfig, "-db", db)...)
 	}
-	r := run(t, "Usa el servicio de reportes existente.", "delegate", "-config", exampleConfig, "-db", db,
-		"-role", "developer", "-task", "1", "-catalog", catalog, "-context", "-")
-	if r.code != 0 {
-		t.Fatalf("code %d: %s", r.code, r.stderr)
+	mustOK := func(r cmdResult) cmdResult {
+		t.Helper()
+		if r.code != 0 {
+			t.Fatalf("code %d: %s", r.code, r.stderr)
+		}
+		return r
 	}
+	mustFail := func(r cmdResult, want string) {
+		t.Helper()
+		if r.code == 0 || !strings.Contains(r.stderr, want) {
+			t.Fatalf("se esperaba error con %q; code %d: %s", want, r.code, r.stderr)
+		}
+	}
+	developer := []string{"delegate", "-role", "developer", "-task", "1", "-catalog", catalog, "-brief-dir", briefs, "-context", "-"}
+
+	mustOK(run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-77", "-title", "Exportar reporte", "-repo", "evnestjs"))
+
+	// El triaje trabaja sin compuertas; construir no.
+	mustOK(sq("Lee la tarea AI-77.", "delegate", "-role", "linear-ops", "-catalog", catalog, "-brief-dir", briefs, "-context", "-"))
+	mustFail(sq("x", developer...), "no está clasificada")
+	mustOK(sq("", "task", "move", "-id", "1", "-to", "analyzing"))
+	mustFail(sq("", "task", "move", "-id", "1", "-to", "planning"), "no está clasificada")
+
+	// Un informe no admite desarrolladores aunque el entendimiento esté aprobado.
+	mustOK(sq("", "task", "classify", "-id", "1", "-type", "report", "-note", "es un spike"))
+	mustFail(sq("", "gate", "approve", "-task", "1", "-gate", "understanding", "-quote", "ok"), "no está pendiente")
+	mustOK(sq("Se pide un informe con datos; no se escribe código.", "gate", "propose", "-task", "1", "-gate", "understanding"))
+	mustFail(sq("", "gate", "approve", "-task", "1", "-gate", "understanding"), "faltan -quote")
+	mustOK(sq("", "gate", "approve", "-task", "1", "-gate", "understanding", "-quote", "sí, es eso"))
+	mustFail(sq("x", developer...), `no trabaja en tareas de tipo "report"`)
+
+	// Reclasificar invalida el entendimiento aprobado.
+	mustOK(sq("", "task", "classify", "-id", "1", "-type", "code", "-note", "al final sí hay código"))
+	mustFail(sq("x", developer...), "entendimiento")
+	mustOK(sq("Se agrega el endpoint de exportación.", "gate", "propose", "-task", "1", "-gate", "understanding"))
+	mustOK(sq("", "gate", "approve", "-task", "1", "-gate", "understanding", "-quote", "dale"))
+	mustFail(sq("x", developer...), "plan")
+	mustOK(sq("Plan: endpoint y pruebas.", "gate", "propose", "-task", "1", "-gate", "plan"))
+	mustOK(sq("", "gate", "reject", "-task", "1", "-gate", "plan", "-quote", "falta paginar"))
+	mustFail(sq("x", developer...), "plan")
+	mustOK(sq("Plan: endpoint paginado y pruebas.", "gate", "propose", "-task", "1", "-gate", "plan"))
+	mustOK(sq("", "gate", "approve", "-task", "1", "-gate", "plan", "-quote", "ahora sí"))
+
+	// Con todo aprobado, el encargo va en un archivo y el agente recibe un puntero.
+	r := mustOK(sq("Usa el servicio de reportes existente.", developer...))
 	var got struct {
-		Delegate struct {
+		BriefPath string
+		Delegate  struct {
 			Title, Role, Isolation, Task string
 			Target                       struct{ ProviderInstanceID string }
 		}
@@ -128,15 +171,45 @@ func TestDelegateBuildsTheWholePayload(t *testing.T) {
 	if d.Title != "sq · developer · AI-77" || d.Role != "implementation" || d.Isolation != "worktree" || d.Target.ProviderInstanceID != "codex" {
 		t.Fatalf("payload = %+v", d)
 	}
+	if !strings.Contains(d.Task, "# Rol: developer · SquadronAI") || !strings.Contains(d.Task, got.BriefPath) || len(d.Task) > 600 {
+		t.Fatalf("el puntero debe ser corto y nombrar el archivo: %q", d.Task)
+	}
+	full, err := os.ReadFile(got.BriefPath)
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, want := range []string{"Usa el servicio de reportes existente.", "- Referencia: AI-77", "## Formato de tu respuesta"} {
-		if !strings.Contains(d.Task, want) {
+		if !strings.Contains(string(full), want) {
 			t.Errorf("falta %q en el encargo", want)
 		}
 	}
 
-	// linear-ops requiere linear, que solo tiene codex.
-	r = run(t, "Lee la tarea AI-77 completa.", "delegate", "-config", exampleConfig, "-role", "linear-ops", "-catalog", catalog, "-context", "-")
-	if r.code != 0 || !strings.Contains(r.stdout, `"providerInstanceId": "codex"`) {
+	// -inline mete el encargo completo; -effort cambia el esfuerzo del perfil.
+	r = mustOK(sq("x", append(developer, "-inline", "-effort", "high")...))
+	if !strings.Contains(r.stdout, "## Formato de tu respuesta") || !strings.Contains(r.stdout, `"value": "high"`) {
+		t.Fatalf("inline/effort: %s", r.stdout)
+	}
+
+	// El historial de decisiones alimenta la confianza: hubo un rechazo en code.
+	r = mustOK(sq("", "trust"))
+	if !strings.Contains(r.stdout, `"taskType": "code"`) || !strings.Contains(r.stdout, `"rejections": 1`) {
+		t.Fatalf("trust: %s", r.stdout)
+	}
+	r = mustOK(sq("", "gate", "status", "-task", "1"))
+	if !strings.Contains(r.stdout, `"plan": "approved"`) {
+		t.Fatalf("status: %s", r.stdout)
+	}
+}
+
+func TestUsageScanAndReport(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sq.db")
+	r := run(t, "", "usage", "scan", "-db", db, "-since", "876000h",
+		"-claude-dir", "../usage/testdata/claude", "-codex-dir", "../usage/testdata/codex")
+	if r.code != 0 || !strings.Contains(r.stdout, `"agentRuns": 2`) {
+		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+	r = run(t, "", "usage", "report", "-db", db, "-ref", "AI-611")
+	if r.code != 0 || !strings.Contains(r.stdout, `"OutputTokens": 588`) {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
 	}
 }
