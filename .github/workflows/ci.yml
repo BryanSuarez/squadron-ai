@@ -1,5 +1,5 @@
 # Cada PR y cada push a main pasan gofmt, go vet, las pruebas con -race y
-# govulncheck. main exige este check: un cambio roto no le llega al equipo.
+# govulncheck. La protección de main exige este check (job "check").
 name: CI
 
 on:
@@ -20,6 +20,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod

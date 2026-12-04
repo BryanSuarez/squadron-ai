@@ -20,10 +20,11 @@ ni T3 Code.
 ## Instalación (5 minutos)
 
 ```sh
-mkdir -p ~/.local/bin
-gh release download -R BryanSuarez/squadron-ai \
-  -p "sq_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" \
-  -O - | tar -xz -C ~/.local/bin sq
+mkdir -p ~/.local/bin && cd "$(mktemp -d)"
+ASSET="sq_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz"
+gh release download -R BryanSuarez/squadron-ai -p "$ASSET"
+gh attestation verify "$ASSET" -R BryanSuarez/squadron-ai   # prueba que lo compiló el workflow del repo
+tar -xzf "$ASSET" -C ~/.local/bin sq
 ~/.local/bin/sq doctor
 ```
 
@@ -48,7 +49,7 @@ máquina.
 ### Tomar las mejoras
 
 ```sh
-sq update             # baja la última versión, verifica su checksum e instala sus skills
+sq update             # baja la última versión, verifica checksum y atestación, e instala sus skills
 ```
 
 `sq doctor` te avisa cuando hay una versión nueva. La actualización no toca
@@ -59,7 +60,8 @@ tu configuración ni tu base.
 Con Go 1.21 o superior:
 `git clone https://github.com/BryanSuarez/squadron-ai.git && cd squadron-ai && make install`.
 Queda en `$(go env GOPATH)/bin`; agrégalo al `PATH`. Para actualizar:
-`git pull && make install && sq skills install`.
+`git pull && make install && sq skills install`. `sq update` no pisa un
+binario compilado desde el código: puede traer cambios que el release no tiene.
 
 ## 1. Tus PRs: `preparar-pr`
 

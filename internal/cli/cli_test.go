@@ -15,6 +15,19 @@ type cmdResult struct {
 	stdout, stderr string
 }
 
+// TestMain aísla HOME: ninguna prueba puede leer el ~/.squadron real del
+// desarrollador.
+func TestMain(m *testing.M) {
+	home, err := os.MkdirTemp("", "sq-test-home-")
+	if err != nil {
+		panic(err)
+	}
+	os.Setenv("HOME", home)
+	code := m.Run()
+	os.RemoveAll(home)
+	os.Exit(code)
+}
+
 func run(t *testing.T, stdin string, args ...string) cmdResult {
 	t.Helper()
 	var out, errOut bytes.Buffer

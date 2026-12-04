@@ -24,6 +24,9 @@ type Loaded struct {
 func LoadLayered(defaults []byte, path string) (*Loaded, error) {
 	if path == "" {
 		found, err := Find()
+		if err != nil && !errors.Is(err, ErrNoConfig) {
+			return nil, err
+		}
 		if err != nil {
 			c, err := Parse(defaults)
 			if err != nil {
@@ -60,37 +63,72 @@ func strictFields(data []byte) error {
 	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
 		return err
 	}
+	// yaml convierte 1.5 en 1 sin avisar: la versión tiene que ser un entero.
+	var v struct {
+		Version yaml.Node `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.Version.Kind != 0 && v.Version.Tag != "!!int" {
+		return fmt.Errorf("version %q: se espera un entero", v.Version.Value)
+	}
 	return nil
 }
 
 // Merge combina dos documentos YAML: los mapas se mezclan clave por clave y
-// todo lo demás (listas, números, textos) lo reemplaza override.
+// todo lo demás (listas, números, textos) lo reemplaza override. Trabaja
+// sobre los nodos para que cada valor conserve cómo se escribió ("007" sigue
+// siendo texto). Una clave vacía (nula) que borraría una sección por defecto
+// es un error: así un "policy:" suelto no apaga las protecciones.
 func Merge(base, override []byte) ([]byte, error) {
-	var b, o map[string]any
+	var b, o yaml.Node
 	if err := yaml.Unmarshal(base, &b); err != nil {
 		return nil, fmt.Errorf("base: %w", err)
 	}
 	if err := yaml.Unmarshal(override, &o); err != nil {
 		return nil, err
 	}
-	return yaml.Marshal(mergeMaps(b, o))
+	if len(o.Content) == 0 { // archivo vacío o solo comentarios
+		return base, nil
+	}
+	if len(b.Content) == 0 || b.Content[0].Kind != yaml.MappingNode || o.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("se espera un mapa de claves en la raíz")
+	}
+	if err := mergeNodes(b.Content[0], o.Content[0], ""); err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(&b)
 }
 
-func mergeMaps(base, override map[string]any) map[string]any {
-	out := make(map[string]any, len(base)+len(override))
-	for k, v := range base {
-		out[k] = v
-	}
-	for k, v := range override {
-		bm, okB := out[k].(map[string]any)
-		om, okO := v.(map[string]any)
-		if okB && okO {
-			out[k] = mergeMaps(bm, om)
-			continue
+func mergeNodes(base, override *yaml.Node, prefix string) error {
+	for i := 0; i+1 < len(override.Content); i += 2 {
+		key, val := override.Content[i], override.Content[i+1]
+		name := prefix + key.Value
+		j := mapIndex(base, key.Value)
+		switch {
+		case j < 0:
+			base.Content = append(base.Content, key, val)
+		case val.Tag == "!!null" && base.Content[j+1].Tag != "!!null":
+			return fmt.Errorf("%s está vacío y borraría los valores por defecto: escribe el valor explícito o borra la clave", name)
+		case base.Content[j+1].Kind == yaml.MappingNode && val.Kind == yaml.MappingNode:
+			if err := mergeNodes(base.Content[j+1], val, name+"."); err != nil {
+				return err
+			}
+		default:
+			base.Content[j+1] = val
 		}
-		out[k] = v
 	}
-	return out
+	return nil
+}
+
+func mapIndex(m *yaml.Node, key string) int {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return i
+		}
+	}
+	return -1
 }
 
 // UserTemplate es el archivo inicial de un dev: solo lo personal. El resto

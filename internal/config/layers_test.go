@@ -7,13 +7,15 @@ import (
 	"strings"
 	"testing"
 
+	"go.yaml.in/yaml/v3"
+
 	squadron "github.com/BryanSuarez/squadron-ai"
 )
 
 func TestMerge(t *testing.T) {
 	base := `
 review: {mode: calibration, issue_keys: [AI, TOK], max_comments: 25}
-roles: {dev: {profile: fast, kind: implementation}}
+roles: {dev: {description: "007", profile: fast, kind: implementation}}
 `
 	user := `
 review: {issue_keys: [ZZ]}
@@ -23,14 +25,30 @@ roles: {dev: {profile: deep}}
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := string(out)
-	for _, want := range []string{"mode: calibration", "max_comments: 25", "- ZZ", "profile: deep", "kind: implementation"} {
-		if !strings.Contains(got, want) {
-			t.Errorf("falta %q en:\n%s", want, got)
-		}
+	var got struct {
+		Review struct {
+			Mode        string   `yaml:"mode"`
+			IssueKeys   []string `yaml:"issue_keys"`
+			MaxComments int      `yaml:"max_comments"`
+		} `yaml:"review"`
+		Roles map[string]Role `yaml:"roles"`
 	}
-	if strings.Contains(got, "TOK") {
-		t.Errorf("las listas se reemplazan, no se suman:\n%s", got)
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	dev := got.Roles["dev"]
+	if got.Review.Mode != "calibration" || got.Review.MaxComments != 25 || !slices.Equal(got.Review.IssueKeys, []string{"ZZ"}) {
+		t.Errorf("review = %+v: los mapas se mezclan y las listas se reemplazan", got.Review)
+	}
+	if dev.Profile != "deep" || dev.Kind != "implementation" || dev.Description != "007" {
+		t.Errorf("dev = %+v: se esperaba la mezcla sin perder el texto \"007\"", dev)
+	}
+}
+
+func TestMergeRejectsEmptySection(t *testing.T) {
+	_, err := Merge([]byte("policy: {max_lines: 800}\n"), []byte("policy:\n"))
+	if err == nil || !strings.Contains(err.Error(), "policy") {
+		t.Fatalf("un policy: vacío no puede borrar las protecciones; err = %v", err)
 	}
 }
 
@@ -92,5 +110,23 @@ func TestLoadLayeredWithoutUserFile(t *testing.T) {
 	}
 	if !slices.Equal(l.Sources, []string{"defaults"}) || len(l.Roles) == 0 {
 		t.Fatalf("sin archivo deben bastar los valores por defecto: %v", l.Sources)
+	}
+}
+
+func TestLoadLayeredBrokenFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", t.TempDir())
+	if err := os.Symlink(filepath.Join(dir, "no-existe.yaml"), "squadron.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadLayered(squadron.DefaultConfig, ""); err == nil {
+		t.Fatal("un squadron.yaml roto no puede tomarse como ausente")
+	}
+}
+
+func TestLoadLayeredRejectsFloatVersion(t *testing.T) {
+	if _, err := LoadLayered(squadron.DefaultConfig, writeUser(t, "version: 1.5\n")); err == nil {
+		t.Fatal("version: 1.5 no es una versión válida")
 	}
 }

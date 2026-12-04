@@ -54,10 +54,12 @@ func (a app) update(ctx context.Context, args []string) error {
 		*target = exe
 	}
 	// Si sq es un enlace (~/.local/bin/sq → ~/go/bin/sq), se reemplaza el
-	// archivo real para no romper el enlace.
-	if real, err := filepath.EvalSymlinks(*target); err == nil {
-		*target = real
+	// archivo real para no romper el enlace. Un enlace roto no se pisa.
+	real, err := filepath.EvalSymlinks(*target)
+	if err != nil {
+		return fmt.Errorf("destino %s: %w", *target, err)
 	}
+	*target = real
 
 	tmp, err := os.MkdirTemp("", "sq-update-")
 	if err != nil {
@@ -71,6 +73,13 @@ func (a app) update(ctx context.Context, args []string) error {
 	}
 	if err := verifyChecksum(filepath.Join(tmp, "checksums.txt"), filepath.Join(tmp, asset)); err != nil {
 		return err
+	}
+	// El checksum viene del mismo release: detecta corrupción, no un release
+	// alterado. La atestación prueba que el archivo lo compiló el workflow de
+	// release de este repo, firmado por GitHub.
+	if _, err := a.gh(ctx, nil, nil, "attestation", "verify", filepath.Join(tmp, asset),
+		"-R", releaseRepo, "--signer-workflow", releaseRepo+"/.github/workflows/release.yml"); err != nil {
+		return fmt.Errorf("%s no tiene una atestación válida del workflow de release: no se instala: %w", asset, err)
 	}
 	if err := replaceBinary(filepath.Join(tmp, asset), *target); err != nil {
 		return err
@@ -126,9 +135,17 @@ func verifyChecksum(sums, file string) error {
 	return nil
 }
 
+// maxBinary es el tamaño máximo aceptado para el binario sq.
+const maxBinary = 200 << 20
+
 // replaceBinary extrae sq del tar.gz junto al destino y lo mueve encima en un
-// solo paso: si algo falla a mitad, el binario viejo queda intacto.
+// solo paso: si algo falla a mitad, el binario viejo queda intacto. El tar
+// tiene que traer exactamente un archivo regular llamado sq, completo.
 func replaceBinary(archive, target string) error {
+	info, err := os.Stat(target)
+	if err != nil {
+		return err
+	}
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
@@ -139,34 +156,33 @@ func replaceBinary(archive, target string) error {
 		return err
 	}
 	tr := tar.NewReader(gz)
-	for {
-		h, err := tr.Next()
-		if errors.Is(err, io.EOF) {
-			return fmt.Errorf("%s no trae el binario sq", filepath.Base(archive))
-		}
-		if err != nil {
-			return err
-		}
-		if h.Typeflag != tar.TypeReg || filepath.Base(h.Name) != "sq" {
-			continue
-		}
-		tmp, err := os.CreateTemp(filepath.Dir(target), ".sq-new-")
-		if err != nil {
-			return err
-		}
-		_, err = io.Copy(tmp, io.LimitReader(tr, 200<<20))
-		if cerr := tmp.Close(); err == nil {
-			err = cerr
-		}
-		if err == nil {
-			err = os.Chmod(tmp.Name(), 0o755)
-		}
-		if err == nil {
-			err = os.Rename(tmp.Name(), target)
-		}
-		if err != nil {
-			os.Remove(tmp.Name())
-		}
+	h, err := tr.Next()
+	if err != nil {
+		return fmt.Errorf("%s: %w", filepath.Base(archive), err)
+	}
+	if h.Typeflag != tar.TypeReg || h.Name != "sq" || h.Size <= 0 || h.Size > maxBinary {
+		return fmt.Errorf("%s no tiene el formato publicado: se espera un único archivo sq de hasta %d MiB", filepath.Base(archive), maxBinary>>20)
+	}
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".sq-new-")
+	if err != nil {
 		return err
 	}
+	defer os.Remove(tmp.Name()) // no hace nada si ya se movió
+	_, err = io.CopyN(tmp, tr, h.Size)
+	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("extraer sq: %w", err)
+	}
+	if _, err := tr.Next(); !errors.Is(err, io.EOF) {
+		return fmt.Errorf("%s trae más de un archivo: no se instala", filepath.Base(archive))
+	}
+	if _, err := io.Copy(io.Discard, gz); err != nil { // verifica el cierre del gzip
+		return fmt.Errorf("%s está incompleto: %w", filepath.Base(archive), err)
+	}
+	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+		return err
+	}
+	return os.Rename(tmp.Name(), target)
 }

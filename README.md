@@ -70,18 +70,20 @@ sq policy check -action merge -issue AI-12 -lines 120 -files src/a.go,db/migrati
 
 ## Instalación
 
-Con el binario publicado (sin Go), según [`docs/equipo.md`](docs/equipo.md):
+Sin Go, con el binario publicado: sigue [`docs/equipo.md`](docs/equipo.md#instalación-5-minutos).
+Funciona en macOS y Linux (arm64 y amd64) y verifica la atestación de
+procedencia antes de instalar. Después, `sq doctor` revisa la instalación y
+dice cómo arreglar lo que falte.
 
-```sh
-gh release download -R BryanSuarez/squadron-ai -p "sq_darwin_arm64.tar.gz" -O - | tar -xz -C ~/.local/bin sq
-sq config init && sq skills install && sq doctor
-```
+| Instalaste con | Para actualizar |
+|---|---|
+| El binario publicado | `sq update` (verifica checksum y atestación) |
+| `make install` desde el código | `git pull && make install && sq skills install` |
 
-Desde el código: `make install` deja `sq` en `$(go env GOPATH)/bin` (agrégalo
-al `PATH`). Para actualizar: `sq update`.
+`~/.squadron/squadron.yaml` guarda solo lo que cambias (`sq config init` lo
+crea): se aplica sobre [`squadron.example.yaml`](squadron.example.yaml), que
+viaja dentro de `sq`.
 
-`~/.squadron/squadron.yaml` guarda solo lo que cambias: se aplica sobre
-[`squadron.example.yaml`](squadron.example.yaml), que viaja dentro de `sq`.
 El estado vive en `~/.squadron/squadron.db` (SQLite).
 
 ## Comandos

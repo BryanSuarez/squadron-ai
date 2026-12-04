@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
@@ -253,6 +254,9 @@ func Home() (string, error) {
 	return filepath.Join(dir, ".squadron"), nil
 }
 
+// ErrNoConfig indica que no hay squadron.yaml del usuario.
+var ErrNoConfig = errors.New("sin archivo de configuración")
+
 // Find busca squadron.yaml en la carpeta actual y luego en ~/.squadron.
 func Find() (string, error) {
 	candidates := []string{"squadron.yaml"}
@@ -260,9 +264,15 @@ func Find() (string, error) {
 		candidates = append(candidates, filepath.Join(home, "squadron.yaml"))
 	}
 	for _, p := range candidates {
-		if _, err := os.Stat(p); err == nil {
+		// Lstat y no Stat: un enlace roto o un archivo sin permisos se
+		// reporta al leerlo, no se confunde con que no exista.
+		_, err := os.Lstat(p)
+		if err == nil {
 			return p, nil
 		}
+		if !errors.Is(err, fs.ErrNotExist) {
+			return "", err
+		}
 	}
-	return "", fmt.Errorf("no encontré squadron.yaml en %v; copia squadron.example.yaml", candidates)
+	return "", fmt.Errorf("no encontré squadron.yaml en %v: %w", candidates, ErrNoConfig)
 }

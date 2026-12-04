@@ -32,8 +32,9 @@ func TestOlderThan(t *testing.T) {
 		{"v0.4.0", "v0.5.0", true, true},
 		{"v0.4.0", "v0.4.0", false, true},
 		{"v0.10.0", "v0.9.0", false, true},
-		{"v0.4.0-3-gabc123", "v0.4.0", false, true}, // por delante de la versión
-		{"v0.4.0-dirty", "v0.5.0", true, true},
+		{"v0.4.0-3-gabc123", "v0.5.0", false, false}, // build local: no se pisa
+		{"v0.4.0-dirty", "v0.5.0", false, false},
+		{"v0.4.0", "v0.5.0-rc.1", false, false},
 		{"43b0a88", "v0.4.0", false, false},
 		{"dev", "v0.4.0", false, false},
 	}
@@ -138,25 +139,45 @@ func TestDoctor(t *testing.T) {
 	}
 }
 
-// fakeRelease publica un tar.gz con un sq falso y su checksums.txt.
+// fakeRelease publica un tar.gz con sus checksums.txt y responde la
+// verificación de la atestación.
 type fakeRelease struct {
-	tag, binary string
-	badSum      bool
+	tag       string
+	entries   []tarEntry
+	badSum    bool
+	badAttest bool
 }
+
+type tarEntry struct {
+	name, body string
+	typ        byte
+}
+
+func binary(body string) []tarEntry { return []tarEntry{{"sq", body, tar.TypeReg}} }
 
 func (f fakeRelease) run(_ context.Context, _ []byte, _ []string, args ...string) ([]byte, error) {
 	joined := strings.Join(args, " ")
 	switch {
 	case strings.HasPrefix(joined, "release view"):
 		return []byte(f.tag + "\n"), nil
+	case strings.HasPrefix(joined, "attestation verify"):
+		if f.badAttest {
+			return nil, errors.New("no attestations found")
+		}
+		if !strings.Contains(joined, "--signer-workflow "+releaseRepo+"/.github/workflows/release.yml") {
+			return nil, fmt.Errorf("falta fijar el workflow firmante: %s", joined)
+		}
+		return nil, nil
 	case strings.HasPrefix(joined, "release download"):
 		dir := args[len(args)-1]
 		asset := fmt.Sprintf("sq_%s_%s.tar.gz", runtime.GOOS, runtime.GOARCH)
 		var buf bytes.Buffer
 		gz := gzip.NewWriter(&buf)
 		tw := tar.NewWriter(gz)
-		tw.WriteHeader(&tar.Header{Name: "sq", Mode: 0o755, Size: int64(len(f.binary)), Typeflag: tar.TypeReg})
-		tw.Write([]byte(f.binary))
+		for _, e := range f.entries {
+			tw.WriteHeader(&tar.Header{Name: e.name, Mode: 0o755, Size: int64(len(e.body)), Typeflag: e.typ})
+			tw.Write([]byte(e.body))
+		}
 		tw.Close()
 		gz.Close()
 		if err := os.WriteFile(filepath.Join(dir, asset), buf.Bytes(), 0o644); err != nil {
@@ -181,38 +202,73 @@ func withVersion(t *testing.T, v string) {
 
 func TestUpdate(t *testing.T) {
 	target := filepath.Join(t.TempDir(), "sq")
-	if err := os.WriteFile(target, []byte("viejo"), 0o755); err != nil {
+	if err := os.WriteFile(target, []byte("viejo"), 0o700); err != nil {
 		t.Fatal(err)
 	}
 	read := func() string {
 		data, _ := os.ReadFile(target)
 		return string(data)
 	}
+	update := func(f fakeRelease, extra ...string) cmdResult {
+		return runGH(t, f.run, append([]string{"update", "-path", target}, extra...)...)
+	}
 
 	withVersion(t, "v0.4.0")
-	r := runGH(t, fakeRelease{tag: "v0.4.0", binary: "nuevo"}.run, "update", "-path", target)
+	r := update(fakeRelease{tag: "v0.4.0", entries: binary("nuevo")})
 	if r.code != 0 || !strings.Contains(r.stdout, `"updated": false`) || read() != "viejo" {
 		t.Fatalf("al día no debe tocar nada: %s", r.stdout)
 	}
 
-	r = runGH(t, fakeRelease{tag: "v0.5.0", binary: "nuevo", badSum: true}.run, "update", "-path", target)
-	if r.code == 0 || !strings.Contains(r.stderr, "checksum") || read() != "viejo" {
-		t.Fatalf("con checksum alterado no debe instalar: code %d %s %s", r.code, r.stdout, r.stderr)
+	rejected := map[string]fakeRelease{
+		"checksum alterado":         {tag: "v0.5.0", entries: binary("nuevo"), badSum: true},
+		"sin atestación":            {tag: "v0.5.0", entries: binary("nuevo"), badAttest: true},
+		"binario vacío":             {tag: "v0.5.0", entries: binary("")},
+		"otro nombre":               {tag: "v0.5.0", entries: []tarEntry{{"bin/sq", "nuevo", tar.TypeReg}}},
+		"más de un archivo":         {tag: "v0.5.0", entries: append(binary("nuevo"), tarEntry{"extra", "x", tar.TypeReg})},
+		"enlace en vez de archivo":  {tag: "v0.5.0", entries: []tarEntry{{"sq", "", tar.TypeSymlink}}},
+		"versión fuera del estable": {tag: "v0.5.0-rc.1", entries: binary("nuevo")},
+	}
+	for name, f := range rejected {
+		r := update(f)
+		if r.code == 0 || read() != "viejo" {
+			t.Errorf("%s: no debe instalar; code %d %s %s", name, r.code, r.stdout, r.stderr)
+		}
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".sq-new-*")); len(leftovers) > 0 {
+		t.Errorf("quedaron temporales: %v", leftovers)
 	}
 
-	r = runGH(t, fakeRelease{tag: "v0.5.0", binary: "nuevo"}.run, "update", "-check", "-path", target)
+	r = update(fakeRelease{tag: "v0.5.0", entries: binary("nuevo")}, "-check")
 	if !strings.Contains(r.stdout, `"latest": "v0.5.0"`) || read() != "viejo" {
 		t.Fatalf("-check no debe instalar: %s", r.stdout)
 	}
 
-	r = runGH(t, fakeRelease{tag: "v0.5.0", binary: "nuevo"}.run, "update", "-path", target)
+	r = update(fakeRelease{tag: "v0.5.0", entries: binary("nuevo")})
 	if r.code != 0 || !strings.Contains(r.stdout, `"updated": true`) || read() != "nuevo" {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
 	}
+	if info, _ := os.Stat(target); info.Mode().Perm() != 0o700 {
+		t.Errorf("permisos = %v: se deben conservar los del binario anterior", info.Mode().Perm())
+	}
 
-	withVersion(t, "43b0a88")
-	r = runGH(t, fakeRelease{tag: "v0.5.0", binary: "otro"}.run, "update", "-path", target)
-	if !strings.Contains(r.stdout, "-force") || read() != "nuevo" {
-		t.Fatalf("un sq compilado desde el código no se pisa sin -force: %s", r.stdout)
+	for _, local := range []string{"43b0a88", "v0.5.0-2-gabc1234"} {
+		withVersion(t, local)
+		r = update(fakeRelease{tag: "v0.6.0", entries: binary("otro")})
+		if !strings.Contains(r.stdout, "-force") || read() != "nuevo" {
+			t.Fatalf("%s: un build local no se pisa sin -force: %s", local, r.stdout)
+		}
+	}
+}
+
+func TestUpdateRejectsBrokenLink(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(dir, "sq")
+	if err := os.Symlink(filepath.Join(dir, "no-existe"), link); err != nil {
+		t.Fatal(err)
+	}
+	withVersion(t, "v0.4.0")
+	r := runGH(t, fakeRelease{tag: "v0.5.0", entries: binary("nuevo")}.run, "update", "-path", link)
+	if r.code == 0 {
+		t.Fatalf("un enlace roto no se reemplaza: %s", r.stdout)
 	}
 }

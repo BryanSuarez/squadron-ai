@@ -103,16 +103,31 @@ Cuando el autor corrige y pulsa **Re-request review**, GitHub vuelve a enviar
 
 ### Configurarlo (una vez por tech lead)
 
-1. En T3 Code, crea la tarea programada de tipo webhook en el proyecto de
-   `squadron-ai`, con los filtros de arriba, la firma `x-hub-signature-256`
-   (hex, prefijo `sha256=`) y un secreto propio
-   (`openssl rand -hex 32 > ~/.squadron/webhook.secret`). Pídeselo a tu
-   agente: «programa la revisión automática de PRs con webhook». T3 devuelve
-   la URL. Guárdala en `~/.squadron/webhook.url`: lleva un token, no la
-   compartas.
-2. Dale a `gh` permiso para webhooks de organización (abre el navegador):
+Requiere T3 Connect activado en T3 Code: sin él, T3 no entrega URL de webhook.
+
+1. Genera el secreto con permisos privados:
+
+   ```sh
+   (umask 077; openssl rand -hex 32 > ~/.squadron/webhook.secret)
+   ```
+
+2. Pídele a tu agente en T3: «programa la revisión automática de PRs con
+   webhook». Crea, en el proyecto de `squadron-ai`, una tarea programada de
+   tipo webhook con:
+   - filtros: `headers.x-github-event` = `pull_request`, `body.action` =
+     `review_requested` y `body.requested_reviewer.login` = tu usuario;
+   - firma: cabecera `x-hub-signature-256`, hex, prefijo `sha256=`, con el
+     secreto del paso 1;
+   - `dedupe.replayKey` = `{{headers.x-github-delivery}}`, para que una
+     reentrega de GitHub no dispare otra corrida, y `coalesceKey` =
+     `{{body.pull_request.html_url}}`;
+   - un hilo nuevo por corrida.
+
+   T3 devuelve la URL. Guárdala igual de privada; lleva un token:
+   `(umask 077; echo '<url>' > ~/.squadron/webhook.url)`.
+3. Dale a `gh` permiso para webhooks de organización (abre el navegador):
    `gh auth refresh -h github.com -s admin:org_hook`.
-3. Crea el webhook en la org:
+4. Crea el webhook en la org:
 
    ```sh
    gh api orgs/<ORG>/hooks --input - <<JSON
@@ -122,7 +137,7 @@ Cuando el autor corrige y pulsa **Re-request review**, GitHub vuelve a enviar
    JSON
    ```
 
-4. Pruébalo pidiéndote revisión en un PR: aparece un hilo nuevo en el
+5. Pruébalo pidiéndote revisión en un PR: aparece un hilo nuevo en el
    proyecto SquadronAI de T3.
 
 Mientras estés en calibración, cada hilo deja las propuestas pendientes y las

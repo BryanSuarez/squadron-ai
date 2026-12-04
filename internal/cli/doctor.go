@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"context"
+	"errors"
 	"fmt"
 	"io/fs"
 	"os"
@@ -126,6 +127,19 @@ func configCheck(path string) Check {
 
 func dbCheck(ctx context.Context, path string) Check {
 	c := Check{Name: "db"}
+	if path == "" {
+		home, err := config.Home()
+		if err != nil {
+			c.Status, c.Detail = checkError, err.Error()
+			return c
+		}
+		path = filepath.Join(home, "squadron.db")
+	}
+	// doctor no crea la base: solo diagnostica.
+	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+		c.Status, c.Detail = checkOK, path+" aún no existe: se crea al primer uso"
+		return c
+	}
 	s, err := openStore(ctx, path)
 	if err != nil {
 		c.Status, c.Detail = checkError, err.Error()
@@ -213,7 +227,7 @@ func (a app) releaseCheck(ctx context.Context) Check {
 	c := Check{Name: "update"}
 	latest, err := a.latestRelease(ctx)
 	if err != nil {
-		c.Status, c.Detail = checkOK, "no pude consultar la última versión: "+firstLine(err.Error())
+		c.Status, c.Detail = checkWarn, "no pude consultar la última versión: "+firstLine(err.Error())
 		return c
 	}
 	switch older, known := olderThan(Version, latest); {
@@ -236,20 +250,21 @@ func (a app) latestRelease(ctx context.Context) (string, error) {
 		return "", fmt.Errorf("consultar la última versión de %s: %w", releaseRepo, err)
 	}
 	tag := strings.TrimSpace(string(out))
-	if tag == "" {
-		return "", fmt.Errorf("no hay versiones publicadas en %s", releaseRepo)
+	if !release.MatchString(tag) {
+		return "", fmt.Errorf("la última versión de %s (%q) no es del canal estable vX.Y.Z", releaseRepo, tag)
 	}
 	return tag, nil
 }
 
-var semver = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)(-.+)?$`)
+// release es el formato de una versión publicada en el canal estable.
+var release = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
 
 // olderThan dice si la versión current es anterior a latest. known = false
-// si current no es una versión publicada (un hash o dev): no se puede
-// comparar y no conviene pisarla. Un sufijo de git describe (v0.4.0-3-gabc)
-// significa commits por delante de esa versión, no por detrás.
+// si current no es una versión publicada: un hash, dev o un build local
+// (v0.4.0-3-gabc, v0.4.0-dirty). Esos no se comparan ni se pisan sin -force,
+// porque pueden traer cambios que el release no tiene.
 func olderThan(current, latest string) (older, known bool) {
-	c, l := semver.FindStringSubmatch(current), semver.FindStringSubmatch(latest)
+	c, l := release.FindStringSubmatch(current), release.FindStringSubmatch(latest)
 	if c == nil || l == nil {
 		return false, false
 	}
