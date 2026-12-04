@@ -24,7 +24,21 @@ type Config struct {
 	// codex: [linear]. Los roles que las requieren solo corren ahí.
 	ProviderTools map[string][]string `yaml:"provider_tools"`
 	Roles         map[string]Role     `yaml:"roles"`
-	Policy        policy.Policy       `yaml:"policy"`
+	// TriageRoles pueden trabajar antes de que el humano apruebe el
+	// entendimiento de la tarea: leer, mapear y aclarar, nunca construir.
+	TriageRoles []string `yaml:"triage_roles"`
+	// TaskTypes define qué roles corresponden a cada tipo de entregable y con
+	// cuánta autonomía trabaja la squad en ese tipo.
+	TaskTypes map[string]TaskType `yaml:"task_types"`
+	Policy    policy.Policy       `yaml:"policy"`
+}
+
+// TaskType es un tipo de entregable (informe, código, bug…).
+type TaskType struct {
+	Description string   `yaml:"description"`
+	Roles       []string `yaml:"roles"`
+	// Autonomy: 0 copiloto, 1 supervisado, 2 autónomo. Se sube con historial.
+	Autonomy int `yaml:"autonomy"`
 }
 
 // Role es un especialista de la squad.
@@ -101,6 +115,28 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	for _, name := range c.TriageRoles {
+		if _, ok := c.Roles[name]; !ok {
+			errs = append(errs, fmt.Errorf("triage_roles: el rol %q no existe", name))
+		}
+	}
+	if len(c.TaskTypes) == 0 {
+		errs = append(errs, errors.New("no hay task_types definidos"))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.TaskTypes)) {
+		tt := c.TaskTypes[name]
+		if tt.Autonomy < 0 || tt.Autonomy > 2 {
+			errs = append(errs, fmt.Errorf("task_types.%s: autonomy %d fuera de 0..2", name, tt.Autonomy))
+		}
+		if len(tt.Roles) == 0 {
+			errs = append(errs, fmt.Errorf("task_types.%s: sin roles", name))
+		}
+		for _, r := range tt.Roles {
+			if _, ok := c.Roles[r]; !ok {
+				errs = append(errs, fmt.Errorf("task_types.%s: el rol %q no existe", name, r))
+			}
+		}
+	}
 	if err := c.Policy.Validate(); err != nil {
 		errs = append(errs, err)
 	}
@@ -117,8 +153,17 @@ func (c *Config) offers(tool string) bool {
 }
 
 // Constraints arma las restricciones de modelo de un rol.
-func (c *Config) Constraints(r Role, avoid string) models.Constraints {
-	return models.Constraints{Avoid: avoid, Requires: r.Requires, ProviderTools: c.ProviderTools}
+func (c *Config) Constraints(r Role, avoid, effort string) models.Constraints {
+	return models.Constraints{Avoid: avoid, Effort: effort, Requires: r.Requires, ProviderTools: c.ProviderTools}
+}
+
+// TaskType devuelve un tipo de tarea por nombre.
+func (c *Config) TaskType(name string) (TaskType, error) {
+	tt, ok := c.TaskTypes[name]
+	if !ok {
+		return TaskType{}, fmt.Errorf("el tipo de tarea %q no existe; tipos: %v", name, slices.Sorted(maps.Keys(c.TaskTypes)))
+	}
+	return tt, nil
 }
 
 // Role devuelve el rol y la lista de candidatos de su perfil.

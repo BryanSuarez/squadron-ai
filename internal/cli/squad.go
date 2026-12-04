@@ -12,10 +12,12 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	squadron "github.com/BryanSuarez/squadron-ai"
 	"github.com/BryanSuarez/squadron-ai/internal/brief"
 	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/gate"
 	"github.com/BryanSuarez/squadron-ai/internal/models"
 	"github.com/BryanSuarez/squadron-ai/internal/result"
 )
@@ -31,7 +33,7 @@ func readInput(stdin io.Reader, p string) ([]byte, error) {
 	return os.ReadFile(p)
 }
 
-func resolveRole(c *config.Config, name string, r config.Role, avoid string, catalog []byte) (models.Resolution, error) {
+func resolveRole(c *config.Config, name string, r config.Role, avoid, effort string, catalog []byte) (models.Resolution, error) {
 	if r.CrossProvider && avoid == "" {
 		return models.Resolution{}, fmt.Errorf("%w: el rol %q es de revisión cruzada: indica -avoid con el proveedor que escribió el código", errUsage, name)
 	}
@@ -40,7 +42,7 @@ func resolveRole(c *config.Config, name string, r config.Role, avoid string, cat
 		return models.Resolution{}, err
 	}
 	_, candidates, _ := c.Role(name)
-	res, err := cat.Resolve(candidates, c.Constraints(r, avoid))
+	res, err := cat.Resolve(candidates, c.Constraints(r, avoid, effort))
 	if err != nil {
 		reasons := make([]string, len(res.Skipped))
 		for i, s := range res.Skipped {
@@ -92,7 +94,9 @@ func (a app) rolesList(args []string) error {
 }
 
 // delegate arma todo lo que delegate_task necesita: el agente correcto, su
-// aislamiento y el encargo completo.
+// aislamiento y el encargo completo. Antes valida las compuertas: un rol que
+// construye no arranca si el humano no aprobó el entendimiento (y el plan,
+// si escribe código).
 func (a app) delegate(ctx context.Context, args []string) error {
 	fs := flags("delegate")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
@@ -100,8 +104,11 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	role := fs.String("role", "", "rol de la squad")
 	taskID := fs.Int64("task", 0, "tarea de sq")
 	avoid := fs.String("avoid", "", "proveedor a evitar")
+	effort := fs.String("effort", "", "esfuerzo de razonamiento en lugar del del perfil")
 	catalogPath := fs.String("catalog", "", "JSON de orchestrator_capabilities")
 	contextPath := fs.String("context", "", "contexto para el agente; - = stdin")
+	briefDir := fs.String("brief-dir", "", "carpeta de los encargos (por defecto ~/.squadron/briefs)")
+	inline := fs.Bool("inline", false, "incluir el encargo completo en vez de un archivo")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -116,23 +123,12 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	catalog, err := os.ReadFile(*catalogPath)
-	if err != nil {
-		return err
-	}
-	res, err := resolveRole(c, *role, r, *avoid, catalog)
-	if err != nil {
-		return err
+	triage := slices.Contains(c.TriageRoles, *role)
+	if !triage && *taskID == 0 {
+		return fmt.Errorf("%w: el rol %q necesita -task para validar las compuertas", errUsage, *role)
 	}
 
 	in := brief.Input{RoleName: *role, Role: r}
-	if *contextPath != "" {
-		data, err := readInput(a.stdin, *contextPath)
-		if err != nil {
-			return err
-		}
-		in.Context = string(data)
-	}
 	title := "sq · " + *role
 	if *taskID != 0 {
 		s, err := openStore(ctx, *dbPath)
@@ -144,8 +140,31 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
+		st, err := s.GateStatus(ctx, *taskID)
+		if err != nil {
+			return err
+		}
+		if err := gate.CheckDelegation(c, t.Kind, t.Type, *role, r, st); err != nil {
+			return fmt.Errorf("tarea %s: %w", t.Ref, err)
+		}
 		in.Task = &t
 		title += " · " + t.Ref
+	}
+
+	catalog, err := os.ReadFile(*catalogPath)
+	if err != nil {
+		return err
+	}
+	res, err := resolveRole(c, *role, r, *avoid, *effort, catalog)
+	if err != nil {
+		return err
+	}
+	if *contextPath != "" {
+		data, err := readInput(a.stdin, *contextPath)
+		if err != nil {
+			return err
+		}
+		in.Context = string(data)
 	}
 	lib, err := library()
 	if err != nil {
@@ -154,6 +173,16 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	text, err := lib.Compose(in)
 	if err != nil {
 		return err
+	}
+
+	// Por defecto el encargo va en un archivo y el agente recibe solo un
+	// puntero: el tech lead no repite miles de tokens en cada delegación.
+	briefPath := ""
+	if !*inline {
+		if briefPath, err = writeBrief(*briefDir, in, text); err != nil {
+			return err
+		}
+		text = pointer(in, briefPath)
 	}
 
 	type delegateTask struct {
@@ -165,13 +194,56 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	}
 	return a.print(struct {
 		SquadRole string        `json:"squadRole"`
+		BriefPath string        `json:"briefPath,omitempty"`
 		Delegate  delegateTask  `json:"delegate"`
 		Skipped   []models.Skip `json:"skipped,omitempty"`
 	}{
 		SquadRole: *role,
+		BriefPath: briefPath,
 		Delegate:  delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},
 		Skipped:   res.Skipped,
 	})
+}
+
+func writeBrief(dir string, in brief.Input, text string) (string, error) {
+	if dir == "" {
+		home, err := config.Home()
+		if err != nil {
+			return "", err
+		}
+		dir = filepath.Join(home, "briefs")
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", err
+	}
+	ref := "sin-tarea"
+	if in.Task != nil {
+		ref = in.Task.Ref
+	}
+	name := fmt.Sprintf("%s-%s-%s.md", sanitize(ref), in.RoleName, time.Now().Format("20060102-150405.000"))
+	p := filepath.Join(dir, name)
+	return p, os.WriteFile(p, []byte(text), 0o600)
+}
+
+func sanitize(s string) string {
+	return strings.Map(func(r rune) rune {
+		if r == '/' || r == '#' || r == ' ' {
+			return '-'
+		}
+		return r
+	}, s)
+}
+
+// pointer es el mensaje corto que recibe el agente. Repite el rol y la
+// referencia para que sq usage pueda atribuirle su consumo.
+func pointer(in brief.Input, path string) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "# Rol: %s · SquadronAI\n\n", in.RoleName)
+	if in.Task != nil {
+		fmt.Fprintf(&b, "- Referencia: %s\n\n", in.Task.Ref)
+	}
+	fmt.Fprintf(&b, "Tu encargo completo está en `%s`. Léelo entero antes de empezar, síguelo al pie de la letra y termina con el bloque ```json que pide.\n", path)
+	return b.String()
 }
 
 func (a app) resultCheck(args []string) error {

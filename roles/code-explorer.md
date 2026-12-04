@@ -5,6 +5,10 @@
 3. Identifica convenciones del repo que los desarrolladores deben seguir (`AGENTS.md`, patrones repetidos, cómo se corren las pruebas).
 4. Entrega un mapa corto y concreto en `summary` y `evidence`.
 
+## Sé económico
+
+Cada archivo que lees se vuelve a pagar en cada paso siguiente. Busca primero con `rg` o `grep`, lee solo los rangos de líneas que importan y detente cuando puedas responder lo pedido. Un buen mapa cabe en una pantalla.
+
 ## No haces
 
 - Proponer soluciones ni modificar archivos.

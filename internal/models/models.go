@@ -110,6 +110,9 @@ type Constraints struct {
 	// Avoid descarta un proveedor: así un revisor nunca es del mismo
 	// proveedor que escribió el código.
 	Avoid string
+	// Effort reemplaza el esfuerzo de todos los candidatos, por ejemplo para
+	// planificar una tarea mediana con "high" en vez de "xhigh".
+	Effort string
 	// Requires son herramientas que el proveedor debe tener (por ejemplo linear).
 	Requires []string
 	// ProviderTools dice qué herramientas tiene cada proveedor.
@@ -123,6 +126,9 @@ func (cat *Catalog) Resolve(candidates []string, cons Constraints) (Resolution, 
 		c, err := ParseCandidate(raw)
 		if err != nil {
 			return res, err
+		}
+		if cons.Effort != "" {
+			c.Effort = cons.Effort
 		}
 		target, reason := cat.match(c, cons)
 		if reason != "" {
