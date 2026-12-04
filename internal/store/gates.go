@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"strings"
@@ -43,48 +44,74 @@ func (s *Store) ClassifyTask(ctx context.Context, id int64, typ, note string) (T
 
 // GateEntry es una decisión (o propuesta) sobre una compuerta.
 type GateEntry struct {
-	Gate      gate.Gate `json:"gate"`
-	Status    string    `json:"status"`
-	Proposal  string    `json:"proposal,omitempty"`
-	Quote     string    `json:"quote,omitempty"`
-	CreatedAt time.Time `json:"createdAt"`
+	ID       int64     `json:"id"`
+	Gate     gate.Gate `json:"gate"`
+	Status   string    `json:"status"`
+	Proposal string    `json:"proposal,omitempty"`
+	Quote    string    `json:"quote,omitempty"`
+	// ProposalID: en una decisión, la propuesta que el humano vio.
+	ProposalID int64     `json:"proposalId,omitempty"`
+	CreatedAt  time.Time `json:"createdAt"`
 }
 
-// ProposeGate deja una compuerta pendiente con lo que se propone al humano.
-func (s *Store) ProposeGate(ctx context.Context, id int64, g gate.Gate, proposal string) error {
+// ProposeGate deja una compuerta pendiente con lo que se propone al humano y
+// devuelve el id de la propuesta.
+func (s *Store) ProposeGate(ctx context.Context, id int64, g gate.Gate, proposal string) (int64, error) {
 	if strings.TrimSpace(proposal) == "" {
-		return errors.New("la propuesta está vacía: el humano necesita ver qué aprueba")
+		return 0, errors.New("la propuesta está vacía: el humano necesita ver qué aprueba")
 	}
 	if _, err := s.Task(ctx, id); err != nil {
-		return err
+		return 0, err
 	}
-	_, err := s.db.ExecContext(ctx,
+	res, err := s.db.ExecContext(ctx,
 		`INSERT INTO gates (task_id, gate, status, proposal, created_at) VALUES (?, ?, 'pending', ?, ?)`,
 		id, g, proposal, s.now().UnixMilli())
-	return err
+	if err != nil {
+		return 0, err
+	}
+	return res.LastInsertId()
 }
 
-// DecideGate registra la decisión del humano con sus propias palabras. Solo
-// se decide lo que está pendiente: no se aprueba algo que nunca se propuso.
-func (s *Store) DecideGate(ctx context.Context, id int64, g gate.Gate, approved bool, quote string) error {
+// ErrStaleProposal indica que la propuesta que vio el humano ya no es la
+// vigente: hubo otra después.
+var ErrStaleProposal = errors.New("la propuesta cambió desde que el humano la vio")
+
+// DecideGate registra la decisión del humano con sus propias palabras y la
+// ata a la propuesta pendiente. Solo se decide lo que está pendiente: no se
+// aprueba algo que nunca se propuso. Si expected no es 0, la propuesta
+// pendiente tiene que ser esa: así una decisión no autoriza otro texto.
+func (s *Store) DecideGate(ctx context.Context, id int64, g gate.Gate, approved bool, quote string, expected int64) error {
 	if strings.TrimSpace(quote) == "" {
 		return errors.New("falta la cita del humano: registra sus palabras exactas al decidir")
 	}
-	st, err := s.GateStatus(ctx, id)
+	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
-	if st[g] != "pending" {
-		return fmt.Errorf("la compuerta %q no está pendiente (estado: %q): propónla primero", g, st[g])
+	defer tx.Rollback()
+	var lastID int64
+	var status string
+	err = tx.QueryRowContext(ctx,
+		`SELECT id, status FROM gates WHERE task_id = ? AND gate = ? ORDER BY id DESC LIMIT 1`, id, g).Scan(&lastID, &status)
+	if errors.Is(err, sql.ErrNoRows) || (err == nil && status != "pending") {
+		return fmt.Errorf("la compuerta %q no está pendiente (estado: %q): propónla primero", g, status)
 	}
-	status := "rejected"
+	if err != nil {
+		return err
+	}
+	if expected != 0 && expected != lastID {
+		return fmt.Errorf("compuerta %q: el humano decidió sobre la propuesta %d y la vigente es la %d: %w", g, expected, lastID, ErrStaleProposal)
+	}
+	decision := "rejected"
 	if approved {
-		status = "approved"
+		decision = "approved"
 	}
-	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO gates (task_id, gate, status, quote, created_at) VALUES (?, ?, ?, ?, ?)`,
-		id, g, status, quote, s.now().UnixMilli())
-	return err
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO gates (task_id, gate, status, quote, proposal_id, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		id, g, decision, quote, lastID, s.now().UnixMilli()); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 // GateStatus devuelve el estado vigente de cada compuerta de la tarea.
@@ -103,7 +130,7 @@ func (s *Store) GateStatus(ctx context.Context, id int64) (gate.Status, error) {
 // Gates devuelve el historial de compuertas de la tarea, en orden.
 func (s *Store) Gates(ctx context.Context, id int64) ([]GateEntry, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT gate, status, proposal, quote, created_at FROM gates WHERE task_id = ? ORDER BY id`, id)
+		`SELECT id, gate, status, proposal, quote, proposal_id, created_at FROM gates WHERE task_id = ? ORDER BY id`, id)
 	if err != nil {
 		return nil, err
 	}
@@ -112,7 +139,7 @@ func (s *Store) Gates(ctx context.Context, id int64) ([]GateEntry, error) {
 	for rows.Next() {
 		var e GateEntry
 		var at int64
-		if err := rows.Scan(&e.Gate, &e.Status, &e.Proposal, &e.Quote, &at); err != nil {
+		if err := rows.Scan(&e.ID, &e.Gate, &e.Status, &e.Proposal, &e.Quote, &e.ProposalID, &at); err != nil {
 			return nil, err
 		}
 		e.CreatedAt = time.UnixMilli(at)

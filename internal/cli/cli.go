@@ -54,8 +54,8 @@ Uso:
 Revisión de los PRs del equipo:
   sq pr sync                                 trae los PRs que piden tu revisión y arma la cola
   sq pr show -task N [-refresh]              foto del PR, ronda y próximo paso
-  sq pr verdict -task N -provider P -model M [-input F|-]
-                                             registra el veredicto de un revisor
+  sq pr verdict -assignment A [-input F|-]
+                                             registra el veredicto de un encargo de revisión
   sq pr post -task N [-message F] [-dry-run] publica los cambios pedidos (o un comentario)
   sq pr merge -task N [-dry-run]             aprueba y hace squash and merge si las reglas lo permiten
   sq pr metrics [-since 720h]                cuánto te libera la squad

@@ -47,7 +47,7 @@ func TestPullRequest(t *testing.T) {
 	}
 	f := &fake{responses: map[string]string{
 		"pr view 42": string(view),
-		"api --paginate repos/acme/app/pulls/42/files": "src/a.ts\nsrc/b.ts\ndb/migrations/003.sql\n",
+		"api --paginate repos/acme/app/pulls/42/files": "f\tsrc/a.ts\nf\tsrc/b.ts\nf\tdb/migrations/003.sql\n",
 	}}
 	pr, err := New(f.run, nil).PullRequest(context.Background(), "acme/app", 42)
 	if err != nil {
@@ -124,11 +124,44 @@ func TestPostReviewFallsBackWithoutInlineComments(t *testing.T) {
 	if !slices.Contains(f.calls[0].env, "GH_TOKEN=bot") {
 		t.Fatalf("env = %v", f.calls[0].env)
 	}
-	// …y la aprobación con la del humano.
-	if err := c.Approve(context.Background(), "acme/app", 7, "ok"); err != nil {
+	// …y la aprobación con la del humano, atada al commit revisado.
+	if err := c.Approve(context.Background(), "acme/app", 7, "abc", "ok"); err != nil {
 		t.Fatal(err)
 	}
 	if env := f.calls[2].env; len(env) != 0 {
 		t.Fatalf("approve con env %v", env)
+	}
+	if !strings.Contains(f.calls[2].stdin, `"commit_id":"abc"`) || !strings.Contains(f.calls[2].stdin, `"event":"APPROVE"`) {
+		t.Fatalf("approve = %s", f.calls[2].stdin)
+	}
+}
+
+func TestPostReviewDoesNotRetryUncertainErrors(t *testing.T) {
+	// Un error que no es 422 (red, 5xx) no prueba que la revisión no se
+	// creó: reintentar podría publicarla dos veces.
+	f := &fake{}
+	c := New(func(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error) {
+		f.calls = append(f.calls, call{args: strings.Join(args, " ")})
+		return nil, errors.New("HTTP 502: Bad Gateway")
+	}, nil)
+	r := Review{CommitID: "abc", Event: "REQUEST_CHANGES", Comments: []Comment{{Path: "a.go", Line: 1, Body: "x"}}}
+	if err := c.PostReview(context.Background(), "acme/app", 7, r, "cuerpo"); err == nil || errors.Is(err, ErrInlineRejected) {
+		t.Fatalf("err = %v", err)
+	}
+	if len(f.calls) != 1 {
+		t.Fatalf("calls = %d, want 1", len(f.calls))
+	}
+}
+
+func TestParseFiles(t *testing.T) {
+	out := "f\tsrc/a.ts\nf\tdocs/mi archivo.md\nf\tsrc/new.sql\np\tdb/migrations/001.sql\n"
+	files, complete := parseFiles(out, 3)
+	want := []string{"src/a.ts", "docs/mi archivo.md", "src/new.sql", "db/migrations/001.sql"}
+	if !slices.Equal(files, want) || !complete {
+		t.Fatalf("files = %q, complete = %v", files, complete)
+	}
+	// GitHub dice que cambiaron 5 y solo listó 3: la política no los vio todos.
+	if _, complete := parseFiles(out, 5); complete {
+		t.Fatal("una lista corta debió marcarse incompleta")
 	}
 }

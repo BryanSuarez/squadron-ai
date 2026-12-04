@@ -20,6 +20,8 @@ import (
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
 	"github.com/BryanSuarez/squadron-ai/internal/models"
 	"github.com/BryanSuarez/squadron-ai/internal/result"
+	"github.com/BryanSuarez/squadron-ai/internal/store"
+	"github.com/BryanSuarez/squadron-ai/internal/task"
 )
 
 // errReported indica que el comando ya imprimió su error como JSON.
@@ -130,9 +132,10 @@ func (a app) delegate(ctx context.Context, args []string) error {
 
 	in := brief.Input{RoleName: *role, Role: r}
 	title := "sq · " + *role
+	var s *store.Store
 	if *taskID != 0 {
-		s, err := openStore(ctx, *dbPath)
-		if err != nil {
+		var err error
+		if s, err = openStore(ctx, *dbPath); err != nil {
 			return err
 		}
 		defer s.Close()
@@ -166,6 +169,25 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		}
 		in.Context = string(data)
 	}
+	// Revisar un PR del equipo: sq fija el revisor y el commit en un
+	// encargo; el veredicto solo se acepta contra ese encargo.
+	var assignment *store.Assignment
+	if in.Task != nil && in.Task.Kind == task.KindPRReview && r.Kind == "review" {
+		sp, err := s.PullRequest(ctx, in.Task.ID)
+		if err != nil {
+			return err
+		}
+		if sp.PR.State != "OPEN" {
+			return fmt.Errorf("%s ya no está abierto en GitHub", in.Task.Ref)
+		}
+		asg, err := s.AddAssignment(ctx, store.Assignment{TaskID: in.Task.ID,
+			Provider: res.Target.ProviderInstanceID, Model: res.Target.Model, HeadSHA: sp.PR.HeadSHA})
+		if err != nil {
+			return err
+		}
+		assignment = &asg
+		in.Context = reviewBrief(asg, sp.PR) + "\n" + in.Context
+	}
 	lib, err := library()
 	if err != nil {
 		return err
@@ -193,15 +215,17 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		Task      string        `json:"task"`
 	}
 	return a.print(struct {
-		SquadRole string        `json:"squadRole"`
-		BriefPath string        `json:"briefPath,omitempty"`
-		Delegate  delegateTask  `json:"delegate"`
-		Skipped   []models.Skip `json:"skipped,omitempty"`
+		SquadRole  string            `json:"squadRole"`
+		BriefPath  string            `json:"briefPath,omitempty"`
+		Assignment *store.Assignment `json:"assignment,omitempty"`
+		Delegate   delegateTask      `json:"delegate"`
+		Skipped    []models.Skip     `json:"skipped,omitempty"`
 	}{
-		SquadRole: *role,
-		BriefPath: briefPath,
-		Delegate:  delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},
-		Skipped:   res.Skipped,
+		SquadRole:  *role,
+		BriefPath:  briefPath,
+		Assignment: assignment,
+		Delegate:   delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},
+		Skipped:    res.Skipped,
 	})
 }
 

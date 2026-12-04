@@ -104,7 +104,8 @@ cada uno. Dos revisores de proveedores distintos dan su veredicto
 (`sq pr merge`), esperar al autor o al CI, o consultarte. Ningún modelo
 publica ni mergea por su cuenta: `sq` se niega sin revisión cruzada del commit
 actual, con checks en rojo o sin tu aprobación cuando la política la exige.
-Detalle en [`docs/revision-prs.md`](docs/revision-prs.md).
+Detalle en [`docs/revision-prs.md`](docs/revision-prs.md). Para el equipo:
+[`docs/equipo.md`](docs/equipo.md).
 
 ### Cómo delega el tech lead
 
