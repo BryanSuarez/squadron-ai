@@ -55,11 +55,20 @@ func (a app) update(ctx context.Context, args []string) error {
 	}
 	// Si sq es un enlace (~/.local/bin/sq → ~/go/bin/sq), se reemplaza el
 	// archivo real para no romper el enlace. Un enlace roto no se pisa.
-	real, err := filepath.EvalSymlinks(*target)
-	if err != nil {
-		return fmt.Errorf("destino %s: %w", *target, err)
+	mode := os.FileMode(0o755)
+	if _, err := os.Lstat(*target); err == nil {
+		real, err := filepath.EvalSymlinks(*target)
+		if err != nil {
+			return fmt.Errorf("destino %s: %w", *target, err)
+		}
+		info, err := os.Stat(real)
+		if err != nil {
+			return err
+		}
+		*target, mode = real, info.Mode().Perm()
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	*target = real
 
 	tmp, err := os.MkdirTemp("", "sq-update-")
 	if err != nil {
@@ -81,7 +90,7 @@ func (a app) update(ctx context.Context, args []string) error {
 		"-R", releaseRepo, "--signer-workflow", releaseRepo+"/.github/workflows/release.yml"); err != nil {
 		return fmt.Errorf("%s no tiene una atestación válida del workflow de release: no se instala: %w", asset, err)
 	}
-	if err := replaceBinary(filepath.Join(tmp, asset), *target); err != nil {
+	if err := replaceBinary(filepath.Join(tmp, asset), *target, mode); err != nil {
 		return err
 	}
 	out["updated"], out["path"] = true, *target
@@ -141,11 +150,7 @@ const maxBinary = 200 << 20
 // replaceBinary extrae sq del tar.gz junto al destino y lo mueve encima en un
 // solo paso: si algo falla a mitad, el binario viejo queda intacto. El tar
 // tiene que traer exactamente un archivo regular llamado sq, completo.
-func replaceBinary(archive, target string) error {
-	info, err := os.Stat(target)
-	if err != nil {
-		return err
-	}
+func replaceBinary(archive, target string, mode os.FileMode) error {
 	f, err := os.Open(archive)
 	if err != nil {
 		return err
@@ -181,7 +186,7 @@ func replaceBinary(archive, target string) error {
 	if _, err := io.Copy(io.Discard, gz); err != nil { // verifica el cierre del gzip
 		return fmt.Errorf("%s está incompleto: %w", filepath.Base(archive), err)
 	}
-	if err := os.Chmod(tmp.Name(), info.Mode().Perm()); err != nil {
+	if err := os.Chmod(tmp.Name(), mode); err != nil {
 		return err
 	}
 	return os.Rename(tmp.Name(), target)

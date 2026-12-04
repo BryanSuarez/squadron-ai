@@ -51,7 +51,7 @@ func (a app) doctor(ctx context.Context, args []string) error {
 		pathCheck(),
 		a.ghCheck(ctx),
 		configCheck(*cfgPath),
-		dbCheck(ctx, *dbPath),
+		dbCheck(*dbPath),
 		skillsCheck("Claude", *claudeDir),
 		skillsCheck("Codex", *codexDir),
 		toolCheck("claude", "Claude Code", "instala Claude Code: https://claude.com/claude-code"),
@@ -125,7 +125,7 @@ func configCheck(path string) Check {
 	return c
 }
 
-func dbCheck(ctx context.Context, path string) Check {
+func dbCheck(path string) Check {
 	c := Check{Name: "db"}
 	if path == "" {
 		home, err := config.Home()
@@ -135,23 +135,24 @@ func dbCheck(ctx context.Context, path string) Check {
 		}
 		path = filepath.Join(home, "squadron.db")
 	}
-	// doctor no crea la base: solo diagnostica.
-	if _, err := os.Stat(path); errors.Is(err, fs.ErrNotExist) {
+	// doctor no crea ni migra la base: solo comprueba que se pueda leer.
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
 		c.Status, c.Detail = checkOK, path+" aún no existe: se crea al primer uso"
 		return c
 	}
-	s, err := openStore(ctx, path)
+	f, err := os.Open(path)
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		c.Fix = "revisa el archivo o el enlace de la base"
+		return c
+	}
+	info, err := f.Stat()
+	f.Close()
 	if err != nil {
 		c.Status, c.Detail = checkError, err.Error()
 		return c
 	}
-	defer s.Close()
-	tasks, err := s.ListTasks(ctx, false)
-	if err != nil {
-		c.Status, c.Detail = checkError, err.Error()
-		return c
-	}
-	c.Status, c.Detail = checkOK, fmt.Sprintf("%d tareas abiertas", len(tasks))
+	c.Status, c.Detail = checkOK, fmt.Sprintf("%s (%d KB)", path, info.Size()/1024)
 	return c
 }
 

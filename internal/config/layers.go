@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 )
@@ -105,6 +106,9 @@ func mergeNodes(base, override *yaml.Node, prefix string) error {
 	for i := 0; i+1 < len(override.Content); i += 2 {
 		key, val := override.Content[i], override.Content[i+1]
 		name := prefix + key.Value
+		if key.Tag == "!!merge" {
+			return fmt.Errorf("%s: no se admiten claves de mezcla (<<) sobre los valores por defecto: escribe cada clave", strings.TrimSuffix(prefix, ".")+"<<")
+		}
 		j := mapIndex(base, key.Value)
 		switch {
 		case j < 0:

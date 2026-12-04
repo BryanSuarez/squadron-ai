@@ -130,3 +130,11 @@ func TestLoadLayeredRejectsFloatVersion(t *testing.T) {
 		t.Fatal("version: 1.5 no es una versión válida")
 	}
 }
+
+func TestMergeRejectsMergeKeys(t *testing.T) {
+	user := "base: &b {max_comments: 7}\nreview:\n  <<: *b\n"
+	_, err := Merge([]byte("review: {max_comments: 25}\n"), []byte(user))
+	if err == nil || !strings.Contains(err.Error(), "<<") {
+		t.Fatalf("<< no puede perder su valor en silencio; err = %v", err)
+	}
+}

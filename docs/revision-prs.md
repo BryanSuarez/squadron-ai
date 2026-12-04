@@ -124,7 +124,9 @@ Requiere T3 Connect activado en T3 Code: sin él, T3 no entrega URL de webhook.
    - un hilo nuevo por corrida.
 
    T3 devuelve la URL. Guárdala igual de privada; lleva un token:
-   `(umask 077; echo '<url>' > ~/.squadron/webhook.url)`.
+   `(umask 077; echo '<url>' > ~/.squadron/webhook.url)`. `umask` no cambia
+   un archivo que ya existía: asegúralo con
+   `chmod 600 ~/.squadron/webhook.secret ~/.squadron/webhook.url`.
 3. Dale a `gh` permiso para webhooks de organización (abre el navegador):
    `gh auth refresh -h github.com -s admin:org_hook`.
 4. Crea el webhook en la org:

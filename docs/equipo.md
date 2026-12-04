@@ -22,11 +22,15 @@ ni T3 Code.
 ```sh
 mkdir -p ~/.local/bin && cd "$(mktemp -d)"
 ASSET="sq_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz"
-gh release download -R BryanSuarez/squadron-ai -p "$ASSET"
-gh attestation verify "$ASSET" -R BryanSuarez/squadron-ai   # prueba que lo compiló el workflow del repo
-tar -xzf "$ASSET" -C ~/.local/bin sq
-~/.local/bin/sq doctor
+gh release download -R BryanSuarez/squadron-ai -p "$ASSET" &&
+  gh attestation verify "$ASSET" -R BryanSuarez/squadron-ai \
+    --signer-workflow BryanSuarez/squadron-ai/.github/workflows/release.yml &&
+  tar -xzf "$ASSET" -C ~/.local/bin sq &&
+  ~/.local/bin/sq doctor
 ```
+
+Los `&&` encadenan los pasos: si la atestación no prueba que el binario salió
+del workflow de release del repo, no se extrae nada.
 
 `sq doctor` revisa todo (`PATH`, `gh`, configuración, base, skills, Claude,
 Codex y versión) y dice cómo arreglar lo que falte. Lo típico la primera vez:
@@ -60,8 +64,9 @@ tu configuración ni tu base.
 Con Go 1.21 o superior:
 `git clone https://github.com/BryanSuarez/squadron-ai.git && cd squadron-ai && make install`.
 Queda en `$(go env GOPATH)/bin`; agrégalo al `PATH`. Para actualizar:
-`git pull && make install && sq skills install`. `sq update` no pisa un
-binario compilado desde el código: puede traer cambios que el release no tiene.
+`git pull && make install && sq skills install`. `make install` marca la
+versión con `+src` y `sq update` no pisa ese binario sin `-force`: puede traer
+cambios que el release no tiene.
 
 ## 1. Tus PRs: `preparar-pr`
 

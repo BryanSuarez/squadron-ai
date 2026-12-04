@@ -35,6 +35,7 @@ func TestOlderThan(t *testing.T) {
 		{"v0.4.0-3-gabc123", "v0.5.0", false, false}, // build local: no se pisa
 		{"v0.4.0-dirty", "v0.5.0", false, false},
 		{"v0.4.0", "v0.5.0-rc.1", false, false},
+		{"v0.4.0+src", "v0.5.0", false, false}, // make install en el tag exacto
 		{"43b0a88", "v0.4.0", false, false},
 		{"dev", "v0.4.0", false, false},
 	}
@@ -270,5 +271,33 @@ func TestUpdateRejectsBrokenLink(t *testing.T) {
 	r := runGH(t, fakeRelease{tag: "v0.5.0", entries: binary("nuevo")}.run, "update", "-path", link)
 	if r.code == 0 {
 		t.Fatalf("un enlace roto no se reemplaza: %s", r.stdout)
+	}
+}
+
+func TestDoctorDB(t *testing.T) {
+	dir := t.TempDir()
+	missing := filepath.Join(dir, "nueva", "sq.db")
+	if c := dbCheck(missing); c.Status != checkOK {
+		t.Fatalf("base ausente = %+v", c)
+	}
+	if _, err := os.Stat(filepath.Dir(missing)); !errors.Is(err, os.ErrNotExist) {
+		t.Fatal("doctor no debe crear la base ni su carpeta")
+	}
+	broken := filepath.Join(dir, "rota.db")
+	if err := os.Symlink(filepath.Join(dir, "no-existe"), broken); err != nil {
+		t.Fatal(err)
+	}
+	if c := dbCheck(broken); c.Status != checkError {
+		t.Fatalf("un enlace roto a la base es un error, no una base nueva: %+v", c)
+	}
+}
+
+func TestUpdateToNewPath(t *testing.T) {
+	target := filepath.Join(t.TempDir(), "sq")
+	withVersion(t, "v0.4.0")
+	r := runGH(t, fakeRelease{tag: "v0.5.0", entries: binary("nuevo")}.run, "update", "-path", target)
+	data, _ := os.ReadFile(target)
+	if r.code != 0 || string(data) != "nuevo" {
+		t.Fatalf("debe crear el destino ausente: code %d %s %s", r.code, r.stdout, r.stderr)
 	}
 }
