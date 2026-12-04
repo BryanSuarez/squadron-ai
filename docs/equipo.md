@@ -7,23 +7,53 @@ lee los comandos y estándares del repo donde corre (`AGENTS.md`, `CLAUDE.md`,
 
 ## Qué necesitas
 
-- Acceso al repo `squadron-ai` (pídeselo al tech lead).
-- Go 1.26 o superior, y `gh` con sesión iniciada (`gh auth status`).
-- Claude Code y Codex. Para delegar entre los dos proveedores, T3 Code.
+| Qué | Para qué | Cómo comprobarlo |
+|---|---|---|
+| Go 1.21 o superior | Compilar `sq`. Si tu Go es anterior a 1.26.3, lo descarga solo la primera vez | `go version` |
+| `gh` con sesión iniciada | Leer y revisar PRs | `gh auth status` |
+| Claude Code y Codex con el conector de Linear | Las skills leen la tarea de Linear | Pídele a cada uno que lea una tarea de Linear |
+| T3 Code con Claude y Codex habilitados | Delegar entre los dos proveedores (revisión de PRs y tareas) | Abrir T3 Code |
+
+Si solo vas a usar `preparar-pr` en tus PRs, bastan Claude Code o Codex: esa
+skill no usa `sq` ni T3 Code.
 
 ## Instalación (5 minutos)
 
 ```sh
-git clone git@github.com:BryanSuarez/squadron-ai.git
+git clone https://github.com/BryanSuarez/squadron-ai.git   # repo público
 cd squadron-ai
-make install                          # deja sq en $GOPATH/bin
+make install                          # deja sq en $(go env GOPATH)/bin
+```
+
+`make install` deja `sq` en `~/go/bin`, que no suele estar en el `PATH`. Si
+`sq version` responde «command not found», agrégalo una vez y abre otra
+terminal:
+
+```sh
+echo 'export PATH="$(go env GOPATH)/bin:$PATH"' >> ~/.zshrc
+```
+
+Luego:
+
+```sh
+sq version                            # → "version": "…"
 mkdir -p ~/.squadron
 cp squadron.example.yaml ~/.squadron/squadron.yaml
 sq config validate                    # → "valid": true
-sq skills install                     # skills para Claude y Codex
+sq skills install                     # skills en ~/.claude/skills y ~/.codex/skills
+sq pr sync                            # tu cola de PRs: "queue" puede venir vacía
 ```
 
-Para actualizar: `git pull && make install && sq skills install`.
+Si `sq pr sync` dice «gh auth login», inicia sesión en `gh` y repite. Reinicia
+Claude Code, Codex y T3 Code para que vean las skills nuevas.
+
+La configuración de ejemplo ya trae los prefijos de Linear del equipo
+(`review.issue_keys`) y el modo calibración. Tu estado queda en
+`~/.squadron/squadron.db`, solo en tu máquina.
+
+Para tomar las mejoras: `git pull && make install && sq skills install`, desde
+la carpeta del repo. `git pull` no toca tu configuración ni tu base en
+`~/.squadron`.
 
 ## 1. Tus PRs: `preparar-pr`
 

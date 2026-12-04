@@ -24,7 +24,7 @@ func open(t *testing.T) (*Store, string) {
 func TestAddTaskIsIdempotent(t *testing.T) {
 	ctx := context.Background()
 	s, _ := open(t)
-	first, created, err := s.AddTask(ctx, task.KindIssue, "AI-123", "Exportar reporte", "evnestjs")
+	first, created, err := s.AddTask(ctx, task.KindIssue, "AI-123", "Exportar reporte", "api")
 	if err != nil || !created {
 		t.Fatalf("created = %v, err = %v", created, err)
 	}

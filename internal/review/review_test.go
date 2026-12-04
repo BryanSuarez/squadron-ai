@@ -224,7 +224,7 @@ func TestFindIssue(t *testing.T) {
 	}{
 		{"en el título", keys, []string{"fix(screening): show URLs (TOK-3110)", "", ""}, "TOK-3110"},
 		{"rama en minúsculas", keys, []string{"feat: ranking", "feature/ai-640-ranking", ""}, "AI-640"},
-		{"enlace de Linear manda", keys, []string{"feat (AI-1)", "", "ver https://linear.app/grupocentrico/issue/SHA-2549/x"}, "SHA-2549"},
+		{"enlace de Linear manda", keys, []string{"feat (AI-1)", "", "ver https://linear.app/acme/issue/SHA-2549/x"}, "SHA-2549"},
 		{"prefijo ajeno no cuenta", keys, []string{"fix CVE-2026-1", "feature/ia-hunting-v2", "usa UTF-8"}, ""},
 		{"sin prefijos: cualquier ABC-123 en mayúsculas", nil, []string{"feat: AI-611 informe", "", ""}, "AI-611"},
 		{"sin prefijos: ignora UTF-8 e ISO-8601", nil, []string{"usa UTF-8 e ISO-8601", "", ""}, ""},

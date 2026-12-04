@@ -36,12 +36,12 @@ func TestComposeIncludesTask(t *testing.T) {
 	got, err := lib.Compose(Input{
 		RoleName: "developer",
 		Role:     config.Role{Description: "Implementa.", Kind: "implementation"},
-		Task:     &store.Task{Ref: "AI-123", Title: "Exportar reporte", Repo: "evnestjs"},
+		Task:     &store.Task{Ref: "AI-123", Title: "Exportar reporte", Repo: "api"},
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, want := range []string{"- Referencia: AI-123", "- Repositorio: evnestjs", `"changes"`} {
+	for _, want := range []string{"- Referencia: AI-123", "- Repositorio: api", `"changes"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("falta %q en:\n%s", want, got)
 		}

@@ -3,7 +3,7 @@
 # No aprueba ni bloquea: solo comenta.
 #
 # Requiere el secreto CLAUDE_CODE_OAUTH_TOKEN en el repo o la organización
-# (el mismo que usa evcore). Fija la acción a un SHA si tu organización lo exige.
+#. Fija la acción a un SHA si tu organización lo exige.
 name: Primera revisión (IA)
 
 on:
