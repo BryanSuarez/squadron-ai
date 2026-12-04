@@ -50,7 +50,7 @@ func TestResolve(t *testing.T) {
 	tests := []struct {
 		name        string
 		candidates  []string
-		avoid       string
+		cons        Constraints
 		want        Target
 		wantSkipped int
 		wantErr     error
@@ -80,8 +80,15 @@ func TestResolve(t *testing.T) {
 		{
 			name:        "revisor cruzado evita al proveedor que escribió",
 			candidates:  []string{"codex/gpt-6.2-sol@high", "claudeAgent/claude-opus-5-5@high"},
-			avoid:       "codex",
+			cons:        Constraints{Avoid: "codex"},
 			want:        Target{ProviderInstanceID: "claudeAgent", Model: "claude-opus-5-5", Options: []Option{{ID: "effort", Value: "high"}}},
+			wantSkipped: 1,
+		},
+		{
+			name:        "solo el proveedor con la herramienta pedida",
+			candidates:  []string{"claudeAgent/claude-haiku-5-5@low", "codex/gpt-6.2-astra@low"},
+			cons:        Constraints{Requires: []string{"linear"}, ProviderTools: map[string][]string{"codex": {"linear"}}},
+			want:        Target{ProviderInstanceID: "codex", Model: "gpt-6.2-astra", Options: []Option{{ID: "reasoningEffort", Value: "low"}}},
 			wantSkipped: 1,
 		},
 		{
@@ -98,7 +105,7 @@ func TestResolve(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			res, err := cat.Resolve(tt.candidates, tt.avoid)
+			res, err := cat.Resolve(tt.candidates, tt.cons)
 			if !errors.Is(err, tt.wantErr) {
 				t.Fatalf("err = %v, want %v", err, tt.wantErr)
 			}

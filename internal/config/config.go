@@ -20,8 +20,11 @@ import (
 type Config struct {
 	Version  int                 `yaml:"version"`
 	Profiles map[string][]string `yaml:"profiles"`
-	Roles    map[string]Role     `yaml:"roles"`
-	Policy   policy.Policy       `yaml:"policy"`
+	// ProviderTools dice qué herramientas tiene cada proveedor, por ejemplo
+	// codex: [linear]. Los roles que las requieren solo corren ahí.
+	ProviderTools map[string][]string `yaml:"provider_tools"`
+	Roles         map[string]Role     `yaml:"roles"`
+	Policy        policy.Policy       `yaml:"policy"`
 }
 
 // Role es un especialista de la squad.
@@ -32,6 +35,8 @@ type Role struct {
 	Kind string `yaml:"kind"`
 	// CrossProvider: corre en un proveedor distinto al que escribió el código.
 	CrossProvider bool `yaml:"cross_provider"`
+	// Requires son herramientas que el proveedor debe tener.
+	Requires []string `yaml:"requires"`
 }
 
 var kinds = []string{"implementation", "research", "review", "design", "test", "general"}
@@ -90,11 +95,30 @@ func (c *Config) Validate() error {
 		if !slices.Contains(kinds, r.Kind) {
 			errs = append(errs, fmt.Errorf("rol %q: kind %q no es uno de %v", name, r.Kind, kinds))
 		}
+		for _, tool := range r.Requires {
+			if !c.offers(tool) {
+				errs = append(errs, fmt.Errorf("rol %q: ningún proveedor de provider_tools tiene %q", name, tool))
+			}
+		}
 	}
 	if err := c.Policy.Validate(); err != nil {
 		errs = append(errs, err)
 	}
 	return errors.Join(errs...)
+}
+
+func (c *Config) offers(tool string) bool {
+	for _, tools := range c.ProviderTools {
+		if slices.Contains(tools, tool) {
+			return true
+		}
+	}
+	return false
+}
+
+// Constraints arma las restricciones de modelo de un rol.
+func (c *Config) Constraints(r Role, avoid string) models.Constraints {
+	return models.Constraints{Avoid: avoid, Requires: r.Requires, ProviderTools: c.ProviderTools}
 }
 
 // Role devuelve el rol y la lista de candidatos de su perfil.

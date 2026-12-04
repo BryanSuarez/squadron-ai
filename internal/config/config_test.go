@@ -65,3 +65,22 @@ func TestParseRejectsUnknownFields(t *testing.T) {
 		t.Fatalf("se esperaba error por campo desconocido, got %v", err)
 	}
 }
+
+func TestRequiredToolMustBeOffered(t *testing.T) {
+	cfg := `
+version: 1
+profiles:
+  fast: [codex/gpt-6.2-astra@low]
+roles:
+  linear-ops:
+    profile: fast
+    kind: general
+    requires: [linear]
+`
+	if _, err := Parse([]byte(cfg)); err == nil || !strings.Contains(err.Error(), `tiene "linear"`) {
+		t.Fatalf("se esperaba error por herramienta sin proveedor, got %v", err)
+	}
+	if _, err := Parse([]byte(cfg + "provider_tools:\n  codex: [linear]\n")); err != nil {
+		t.Fatal(err)
+	}
+}

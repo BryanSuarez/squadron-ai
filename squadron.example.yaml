@@ -23,8 +23,15 @@ profiles:
     - claudeAgent/claude-haiku-5-5@low
     - codex/gpt-6.2-astra@low
 
+# Herramientas de cada proveedor. Un rol con `requires` solo corre en un
+# proveedor que las tenga. Linear está conectado en Codex.
+provider_tools:
+  codex: [linear]
+
 # El escuadrón. `kind` es el rol que recibe delegate_task en T3.
 # `cross_provider: true` obliga a usar un proveedor distinto al que escribió.
+# Las instrucciones de cada rol están en roles/<rol>.md; para cambiarlas sin
+# recompilar, crea ~/.squadron/roles/<rol>.md.
 roles:
   # Mando
   tech-lead:
@@ -48,6 +55,12 @@ roles:
     profile: reasoning-high
     kind: review
     cross_provider: true
+
+  linear-ops:
+    description: Enlace con Linear - lee tareas y publica comentarios y cambios de estado que pide el tech lead.
+    profile: fast
+    kind: general
+    requires: [linear]
 
   # Construcción
   code-explorer:

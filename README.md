@@ -48,7 +48,7 @@ sq models resolve -role reviewer -avoid codex < catalogo.json
 
 | Área | Roles |
 |---|---|
-| Mando | tech-lead, product-analyst, architect, planner, critic |
+| Mando | tech-lead, product-analyst, architect, planner, critic, linear-ops |
 | Construcción | code-explorer, developer, test-engineer |
 | Calidad | reviewer, security, data-specialist, browser-qa, performance |
 | Entrega | release-manager, post-deploy-watcher, documenter, bug-triage |
@@ -83,10 +83,42 @@ El estado vive en `~/.squadron/squadron.db` (SQLite).
 
 ```
 sq config validate
+sq roles list                                  el escuadrón y sus instrucciones
 sq models resolve -role R [-avoid P]
+sq delegate -role R -catalog F [-task N] [-context F|-]
+                                               encargo listo para delegate_task
+sq result check -role R < respuesta.md         valida la respuesta de un agente
 sq policy check -action plan|merge|deploy [...]
 sq task add | list | show | move
 sq step add
+sq skills install                              skills para Claude y Codex
+```
+
+### Cómo delega el tech lead
+
+1. `sq delegate` elige el modelo del rol, decide si trabaja en un worktree
+   propio y arma el encargo completo: instrucciones del rol
+   ([`roles/`](roles)), la tarea, el contexto y el contrato de respuesta
+   ([`contracts/`](contracts)). El tech lead pasa `delegate` tal cual a
+   `delegate_task`.
+2. Cada agente termina con un bloque JSON. `sq result check` lo valida y, si
+   es un plan, devuelve las oleadas de subtareas que pueden ir en paralelo.
+   Una respuesta que no cumple vuelve al agente con los errores.
+
+Las instrucciones de un rol se ajustan sin recompilar creando
+`~/.squadron/roles/<rol>.md`.
+
+### Herramientas por proveedor
+
+Algunos roles necesitan una herramienta que solo tiene un proveedor. Linear,
+por ejemplo, está conectado en Codex:
+
+```yaml
+provider_tools:
+  codex: [linear]
+roles:
+  linear-ops:
+    requires: [linear]   # siempre corre en un proveedor con Linear
 ```
 
 `sq help` muestra todas las opciones. Todas las salidas son JSON.
@@ -96,9 +128,13 @@ sq step add
 **Fase 1 — cimientos (hecho):** configuración, resolución de modelos,
 política, ciclo de vida de tareas y estado en SQLite.
 
+**Fase 2 — roles y contratos (hecho):** instrucciones de los 21 roles,
+contratos de respuesta validados, encargos listos para `delegate_task`,
+herramientas por proveedor y skills (`squadron-tech-lead`,
+`squadron-pr-review`, `preparar-pr`).
+
 Siguiente:
 
-2. Prompts de cada rol y skills compartidas por Claude y Codex.
 3. Flujo de tareas de Linear hasta el PR.
 4. Revisión y squash and merge de los PRs del equipo.
 5. Despliegue, vigilancia posterior y métricas por modelo y rol.
