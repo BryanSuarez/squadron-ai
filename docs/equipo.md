@@ -9,51 +9,57 @@ lee los comandos y estándares del repo donde corre (`AGENTS.md`, `CLAUDE.md`,
 
 | Qué | Para qué | Cómo comprobarlo |
 |---|---|---|
-| Go 1.21 o superior | Compilar `sq`. Si tu Go es anterior a 1.26.3, lo descarga solo la primera vez | `go version` |
-| `gh` con sesión iniciada | Leer y revisar PRs | `gh auth status` |
+| `gh` con sesión iniciada | Descargar `sq`, leer y revisar PRs | `gh auth status` |
 | Claude Code y Codex con el conector de Linear | Las skills leen la tarea de Linear | Pídele a cada uno que lea una tarea de Linear |
 | T3 Code con Claude y Codex habilitados | Delegar entre los dos proveedores (revisión de PRs y tareas) | Abrir T3 Code |
 
-Si solo vas a usar `preparar-pr` en tus PRs, bastan Claude Code o Codex: esa
-skill no usa `sq` ni T3 Code.
+No hace falta Go: `sq` se instala como binario. Si solo vas a usar
+`preparar-pr` en tus PRs, bastan Claude Code o Codex: esa skill no usa `sq`
+ni T3 Code.
 
 ## Instalación (5 minutos)
 
 ```sh
-git clone https://github.com/BryanSuarez/squadron-ai.git   # repo público
-cd squadron-ai
-make install                          # deja sq en $(go env GOPATH)/bin
+mkdir -p ~/.local/bin
+gh release download -R BryanSuarez/squadron-ai \
+  -p "sq_$(uname -s | tr A-Z a-z)_$(uname -m | sed 's/x86_64/amd64/;s/aarch64/arm64/').tar.gz" \
+  -O - | tar -xz -C ~/.local/bin sq
+~/.local/bin/sq doctor
 ```
 
-`make install` deja `sq` en `~/go/bin`, que no suele estar en el `PATH`. Si
-`sq version` responde «command not found», agrégalo una vez y abre otra
-terminal:
+`sq doctor` revisa todo (`PATH`, `gh`, configuración, base, skills, Claude,
+Codex y versión) y dice cómo arreglar lo que falte. Lo típico la primera vez:
 
 ```sh
-echo 'export PATH="$(go env GOPATH)/bin:$PATH"' >> ~/.zshrc
+echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # y abre otra terminal
+sq config init        # crea ~/.squadron/squadron.yaml solo con lo personal
+sq skills install     # skills en ~/.claude/skills y ~/.codex/skills
+sq doctor             # → "ok": true
+sq pr sync            # tu cola de PRs: "queue" puede venir vacía
 ```
 
-Luego:
+Reinicia Claude Code, Codex y T3 Code para que vean las skills nuevas.
+
+Tu `squadron.yaml` guarda solo lo que cambias. Lo demás (roles, modelos,
+política, los prefijos de Linear del equipo y el modo calibración) viene
+dentro de `sq`. Tu estado queda en `~/.squadron/squadron.db`, solo en tu
+máquina.
+
+### Tomar las mejoras
 
 ```sh
-sq version                            # → "version": "…"
-mkdir -p ~/.squadron
-cp squadron.example.yaml ~/.squadron/squadron.yaml
-sq config validate                    # → "valid": true
-sq skills install                     # skills en ~/.claude/skills y ~/.codex/skills
-sq pr sync                            # tu cola de PRs: "queue" puede venir vacía
+sq update             # baja la última versión, verifica su checksum e instala sus skills
 ```
 
-Si `sq pr sync` dice «gh auth login», inicia sesión en `gh` y repite. Reinicia
-Claude Code, Codex y T3 Code para que vean las skills nuevas.
+`sq doctor` te avisa cuando hay una versión nueva. La actualización no toca
+tu configuración ni tu base.
 
-La configuración de ejemplo ya trae los prefijos de Linear del equipo
-(`review.issue_keys`) y el modo calibración. Tu estado queda en
-`~/.squadron/squadron.db`, solo en tu máquina.
+### Desde el código (si vas a modificar `sq`)
 
-Para tomar las mejoras: `git pull && make install && sq skills install`, desde
-la carpeta del repo. `git pull` no toca tu configuración ni tu base en
-`~/.squadron`.
+Con Go 1.21 o superior:
+`git clone https://github.com/BryanSuarez/squadron-ai.git && cd squadron-ai && make install`.
+Queda en `$(go env GOPATH)/bin`; agrégalo al `PATH`. Para actualizar:
+`git pull && make install && sq skills install`.
 
 ## 1. Tus PRs: `preparar-pr`
 
@@ -70,11 +76,13 @@ skill:
 
 Qué pasa después:
 
-- La squad revisa tu PR con dos modelos de proveedores distintos. Si piden
+- La squad arranca sola en cuanto pides revisión al tech lead, y revisa tu PR
+  con dos modelos de proveedores distintos. Si piden
   cambios, recibes **una sola revisión**, con comentarios por línea marcados
   🛑 bloqueante, ⚠️ importante, 💡 menor y ✏️ detalle.
-- Corriges 🛑 y ⚠️, empujas al mismo PR y la squad vuelve a revisar sola. No
-  hace falta pedir revisión de nuevo.
+- Corriges 🛑 y ⚠️, empujas al mismo PR y pulsas **Re-request review**: la
+  squad re-revisa al momento. Si no lo pulsas, igual lo retoma en el
+  siguiente barrido (9:00, 13:00 o 17:00).
 - Si los dos aprueban y el PR no toca nada sensible, se mergea sin esperar al
   tech lead.
 

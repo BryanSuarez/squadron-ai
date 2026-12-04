@@ -9,10 +9,12 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
 
+	squadron "github.com/BryanSuarez/squadron-ai"
 	"github.com/BryanSuarez/squadron-ai/internal/config"
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
 	"github.com/BryanSuarez/squadron-ai/internal/github"
@@ -29,7 +31,10 @@ const helpText = `sq — SquadronAI: un escuadrón de agentes de IA especializad
 
 Uso:
   sq version
-  sq config validate                         valida squadron.yaml
+  sq doctor                                  revisa la instalación y dice cómo arreglarla
+  sq update [-check]                         instala la última versión publicada
+  sq config init                             crea tu squadron.yaml (solo lo personal)
+  sq config validate                         valida tu squadron.yaml sobre los valores por defecto
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
   sq task add -kind issue|pr-review -ref R -title T [-repo X]
@@ -115,6 +120,12 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return flag.ErrHelp
 	case "config validate":
 		return a.configValidate(rest)
+	case "config init":
+		return a.configInit(rest)
+	case "doctor":
+		return a.doctor(ctx, rest)
+	case "update":
+		return a.update(ctx, rest)
 	case "models resolve":
 		return a.modelsResolve(rest)
 	case "policy check":
@@ -212,15 +223,14 @@ func required(fs *flag.FlagSet, names ...string) error {
 	return nil
 }
 
+// loadConfig aplica el squadron.yaml del usuario (o el de path) sobre los
+// valores por defecto que trae sq.
 func loadConfig(path string) (*config.Config, error) {
-	if path == "" {
-		found, err := config.Find()
-		if err != nil {
-			return nil, err
-		}
-		path = found
+	l, err := config.LoadLayered(squadron.DefaultConfig, path)
+	if err != nil {
+		return nil, err
 	}
-	return config.Load(path)
+	return l.Config, nil
 }
 
 func openStore(ctx context.Context, path string) (*store.Store, error) {
@@ -240,11 +250,44 @@ func (a app) configValidate(args []string) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	l, err := config.LoadLayered(squadron.DefaultConfig, *cfgPath)
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"valid": true, "roles": len(c.Roles), "profiles": len(c.Profiles)})
+	return a.print(map[string]any{"valid": true, "roles": len(l.Roles), "profiles": len(l.Profiles), "sources": l.Sources})
+}
+
+func (a app) configInit(args []string) error {
+	fs := flags("config init")
+	dest := fs.String("path", "", "dónde crear squadron.yaml; vacío = ~/.squadron/squadron.yaml")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if *dest == "" {
+		home, err := config.Home()
+		if err != nil {
+			return err
+		}
+		*dest = filepath.Join(home, "squadron.yaml")
+	}
+	if err := os.MkdirAll(filepath.Dir(*dest), 0o700); err != nil {
+		return err
+	}
+	f, err := os.OpenFile(*dest, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
+	if errors.Is(err, os.ErrExist) {
+		return a.print(map[string]any{"created": false, "path": *dest, "reason": "ya existe: no se toca"})
+	}
+	if err != nil {
+		return err
+	}
+	if _, err := f.WriteString(config.UserTemplate); err != nil {
+		f.Close()
+		return err
+	}
+	if err := f.Close(); err != nil {
+		return err
+	}
+	return a.print(map[string]any{"created": true, "path": *dest})
 }
 
 func (a app) modelsResolve(args []string) error {
@@ -433,14 +476,7 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 // optionalConfig carga la configuración si existe. Los comandos que solo
 // leen la base funcionan sin ella (sin precios, el costo es solo el declarado).
 func optionalConfig(path string) (*config.Config, error) {
-	if path != "" {
-		return config.Load(path)
-	}
-	found, err := config.Find()
-	if err != nil {
-		return &config.Config{}, nil
-	}
-	return config.Load(found)
+	return loadConfig(path)
 }
 
 func (a app) taskMove(ctx context.Context, args []string) error {
