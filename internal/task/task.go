@@ -40,34 +40,37 @@ const (
 	Deploying        State = "deploying"
 	Done             State = "done"
 	Failed           State = "failed"
+	// Closed: el PR se mergeó o se cerró en GitHub fuera de la squad.
+	Closed State = "closed"
 )
 
 // transitions es la única fuente de verdad del flujo. Desde awaiting_human
-// el humano puede reencauzar la tarea a cualquier etapa activa.
+// el humano puede reencauzar la tarea a cualquier etapa activa. Cualquier
+// estado activo puede pasar a closed: el PR se cerró en GitHub.
 var transitions = map[State][]State{
-	Queued:           {Analyzing, Reviewing, Failed},
-	Analyzing:        {Planning, AwaitingHuman, Failed},
-	Planning:         {Implementing, AwaitingHuman, Failed},
-	AwaitingHuman:    {Analyzing, Planning, Implementing, Reviewing, Deploying, Done, Failed},
-	Implementing:     {QA, AwaitingHuman, Failed},
-	QA:               {Implementing, Reviewing, AwaitingHuman, Failed},
-	Reviewing:        {Implementing, ChangesRequested, PROpen, Done, AwaitingHuman, Failed},
-	ChangesRequested: {Reviewing, AwaitingHuman, Failed},
-	PROpen:           {Reviewing, Deploying, Done, AwaitingHuman, Failed},
-	Deploying:        {Done, AwaitingHuman, Failed},
+	Queued:           {Analyzing, Reviewing, AwaitingHuman, Failed, Closed},
+	Analyzing:        {Planning, AwaitingHuman, Failed, Closed},
+	Planning:         {Implementing, AwaitingHuman, Failed, Closed},
+	AwaitingHuman:    {Analyzing, Planning, Implementing, Reviewing, Deploying, Done, Failed, Closed},
+	Implementing:     {QA, AwaitingHuman, Failed, Closed},
+	QA:               {Implementing, Reviewing, AwaitingHuman, Failed, Closed},
+	Reviewing:        {Implementing, ChangesRequested, PROpen, Done, AwaitingHuman, Failed, Closed},
+	ChangesRequested: {Reviewing, AwaitingHuman, Failed, Closed},
+	PROpen:           {Reviewing, Deploying, Done, AwaitingHuman, Failed, Closed},
+	Deploying:        {Done, AwaitingHuman, Failed, Closed},
 }
 
 // ParseState acepta solo estados conocidos.
 func ParseState(s string) (State, error) {
 	st := State(s)
-	if _, ok := transitions[st]; ok || st == Done || st == Failed {
+	if _, ok := transitions[st]; ok || st.Closed() {
 		return st, nil
 	}
 	return "", fmt.Errorf("estado %q desconocido", s)
 }
 
 // Closed indica que la tarea ya no avanza.
-func (s State) Closed() bool { return s == Done || s == Failed }
+func (s State) Closed() bool { return s == Done || s == Failed || s == Closed }
 
 // CanTransition valida un cambio de estado.
 func CanTransition(from, to State) error {

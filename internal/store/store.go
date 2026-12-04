@@ -25,7 +25,10 @@ var schemaV1 string
 //go:embed schema_v2.sql
 var schemaV2 string
 
-var migrations = []string{schemaV1, schemaV2}
+//go:embed schema_v3.sql
+var schemaV3 string
+
+var migrations = []string{schemaV1, schemaV2, schemaV3}
 
 var ErrNotFound = errors.New("no existe")
 
@@ -118,7 +121,7 @@ func (s *Store) Task(ctx context.Context, id int64) (Task, error) {
 func (s *Store) ListTasks(ctx context.Context, all bool) ([]Task, error) {
 	query := taskSelect
 	if !all {
-		query += ` WHERE state NOT IN ('done', 'failed')`
+		query += ` WHERE state NOT IN ('done', 'failed', 'closed')`
 	}
 	rows, err := s.db.QueryContext(ctx, query+` ORDER BY updated_at DESC`)
 	if err != nil {

@@ -197,9 +197,14 @@ func (a app) usageScan(ctx context.Context, args []string) error {
 
 func (a app) usageReport(ctx context.Context, args []string) error {
 	fs := flags("usage report")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml (para valorizar el consumo)")
 	dbPath := fs.String("db", "", "ruta de la base")
 	ref := fs.String("ref", "", "tarea, por ejemplo AI-611; vacío = todas")
 	if err := parse(fs, args); err != nil {
+		return err
+	}
+	c, err := optionalConfig(*cfgPath)
+	if err != nil {
 		return err
 	}
 	s, err := openStore(ctx, *dbPath)
@@ -216,14 +221,24 @@ func (a app) usageReport(ctx context.Context, args []string) error {
 		InputTokens, CachedTokens, OutputTokens int64
 		Minutes                                 float64
 	}
+	// costUsd suma solo los modelos con precio en pricing; los demás van en
+	// unpricedModels para que nadie confunda "sin precio" con "gratis".
+	var cost float64
+	var unpriced []string
 	for _, r := range rows {
 		total.Runs += r.Runs
 		total.InputTokens += r.InputTokens
 		total.CachedTokens += r.CachedTokens
 		total.OutputTokens += r.OutputTokens
 		total.Minutes += r.Minutes
+		if usd, ok := c.Cost(r.Model, r.InputTokens, r.CachedTokens, r.OutputTokens); ok {
+			cost += usd
+		} else if !slices.Contains(unpriced, r.Model) {
+			unpriced = append(unpriced, r.Model)
+		}
 	}
-	return a.print(map[string]any{"rows": rows, "total": total})
+	slices.Sort(unpriced)
+	return a.print(map[string]any{"rows": rows, "total": total, "costUsd": cost, "unpricedModels": unpriced})
 }
 
 func (a app) trust(ctx context.Context, args []string) error {

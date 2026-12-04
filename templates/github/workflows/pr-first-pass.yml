@@ -1,0 +1,48 @@
+# Primera pasada de revisión, en cada PR y en minutos: le avisa al autor de
+# lo evidente antes de que llegue a la revisión cruzada de SquadronAI.
+# No aprueba ni bloquea: solo comenta.
+#
+# Requiere el secreto CLAUDE_CODE_OAUTH_TOKEN en el repo o la organización
+# (el mismo que usa evcore). Fija la acción a un SHA si tu organización lo exige.
+name: Primera revisión (IA)
+
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review]
+
+concurrency:
+  group: first-pass-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  first-pass:
+    if: github.event.pull_request.draft == false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Revisa el PR ${{ github.event.pull_request.number }} de este repositorio.
+            Responde en español.
+
+            1. Lee AGENTS.md o CLAUDE.md del repo si existen: son los estándares.
+            2. Lee el diff con `gh pr diff ${{ github.event.pull_request.number }}`.
+            3. Reporta solo lo que haría fallar el PR en la revisión del equipo:
+               errores de lógica, seguridad o datos personales, pruebas que faltan
+               para lo nuevo, y la tarea de Linear (AI-123) ausente del título.
+               Nada de estilo que el linter ya cubre.
+            4. Deja UN solo comentario con `gh pr comment`. Empiézalo con
+               "🤖 Primera revisión (IA)". Si no hay nada importante, di solo
+               "Sin hallazgos importantes" en una línea.
+          claude_args: '--allowed-tools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh pr comment:*)"'

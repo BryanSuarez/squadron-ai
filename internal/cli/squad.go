@@ -295,12 +295,19 @@ func (a app) skillsInstall(args []string) error {
 	claudeDir := flagSet.String("claude-dir", filepath.Join(home, ".claude", "skills"), "skills de Claude; vacío = omitir")
 	codexDir := flagSet.String("codex-dir", filepath.Join(home, ".codex", "skills"), "skills de Codex; vacío = omitir")
 	force := flagSet.Bool("force", false, "sobrescribir aunque la carpeta no sea de sq")
+	only := flagSet.String("only", "", "instalar solo esta skill (p. ej. preparar-pr en el repo de un dev)")
 	if err := parse(flagSet, args); err != nil {
 		return err
 	}
 	names, err := fs.ReadDir(squadron.Files, "skills")
 	if err != nil {
 		return err
+	}
+	if *only != "" {
+		names = slices.DeleteFunc(names, func(e fs.DirEntry) bool { return e.Name() != *only })
+		if len(names) == 0 {
+			return fmt.Errorf("%w: la skill %q no existe", errUsage, *only)
+		}
 	}
 	var installed []string
 	for _, dest := range []string{*claudeDir, *codexDir} {

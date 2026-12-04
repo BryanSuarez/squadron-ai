@@ -23,13 +23,17 @@ const (
 	Plan Gate = "plan"
 	// Delivery: el entregable (PR abierto o informe final) antes de publicarlo.
 	Delivery Gate = "delivery"
+	// Publish: publicar en GitHub la revisión de un PR del equipo. Se exige en
+	// modo calibración (review.mode), mientras el humano compara lo que dice
+	// la squad con lo que habría dicho él.
+	Publish Gate = "publish"
 	// Merge: mergear un PR del equipo.
 	Merge Gate = "merge"
 	// Deploy: desplegar.
 	Deploy Gate = "deploy"
 )
 
-var all = []Gate{Understanding, Plan, Delivery, Merge, Deploy}
+var all = []Gate{Understanding, Plan, Delivery, Publish, Merge, Deploy}
 
 func Parse(s string) (Gate, error) {
 	g := Gate(s)

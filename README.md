@@ -91,8 +91,20 @@ sq result check -role R < respuesta.md         valida la respuesta de un agente
 sq policy check -action plan|merge|deploy [...]
 sq task add | list | show | move
 sq step add
-sq skills install                              skills para Claude y Codex
+sq skills install [-only NOMBRE]               skills para Claude y Codex
+sq pr sync | show | verdict | post | merge | metrics
+                                               revisión de los PRs del equipo
 ```
+
+### Revisión de los PRs del equipo
+
+`sq pr sync` arma la cola de PRs que piden tu revisión y dice qué sigue con
+cada uno. Dos revisores de proveedores distintos dan su veredicto
+(`sq pr verdict`) y `sq` decide: pedir cambios (`sq pr post`), mergear
+(`sq pr merge`), esperar al autor o al CI, o consultarte. Ningún modelo
+publica ni mergea por su cuenta: `sq` se niega sin revisión cruzada del commit
+actual, con checks en rojo o sin tu aprobación cuando la política la exige.
+Detalle en [`docs/revision-prs.md`](docs/revision-prs.md).
 
 ### Cómo delega el tech lead
 
@@ -154,10 +166,29 @@ herramientas por proveedor y skills (`squadron-tech-lead`,
 Limitación conocida: las aprobaciones las registra el tech lead con la cita
 del humano; `sq` no puede distinguir quién ejecutó el comando.
 
+**Fase 4 — revisión de los PRs del equipo (hecho):**
+
+- **Cola** (`sq pr sync`): los PRs que piden tu revisión más los que la squad
+  ya seguía, con la tarea de Linear encontrada, el estado del CI, el riesgo y
+  el próximo paso. Agrupa la misma feature repartida en varios repos y cierra
+  sola los PRs que se mergearon fuera.
+- **Revisión cruzada por rondas** (`sq pr verdict`): una ronda es un commit;
+  hacen falta dos proveedores distintos y un commit nuevo abre otra ronda.
+- **Publicar y mergear con reglas** (`sq pr post`, `sq pr merge`): una sola
+  revisión con los hallazgos agrupados por línea; approve + squash and merge
+  sobre el commit revisado. Se niega con checks en rojo, conflictos o sin
+  revisión cruzada.
+- **Modo calibración**: cada revisión te llega como borrador y se publica solo
+  el texto que apruebes (compuerta `publish`).
+- **Costo real** con `pricing`, para que el tope de gasto valga; **métricas**
+  (`sq pr metrics`) de cuánto te libera la squad.
+- **Kit para el equipo**: `preparar-pr` instalable en cada repo
+  (`sq skills install -only`), plantilla de PR y primera revisión IA en CI
+  ([`templates/github`](templates/github)).
+
 Siguiente:
 
 3. Flujo de tareas de Linear hasta el PR.
-4. Revisión y squash and merge de los PRs del equipo.
 5. Despliegue, vigilancia posterior y métricas por modelo y rol.
 6. Servidor MCP para usar `sq` desde cualquier cliente.
 
