@@ -1,0 +1,137 @@
+# SquadronAI — configuración del escuadrón.
+# Copia este archivo a ~/.squadron/squadron.yaml y ajústalo.
+
+version: 1
+
+# Perfiles de modelo: candidatos en orden de preferencia, con la forma
+# proveedor/modelo@esfuerzo. Se usa el primero que T3 Code tenga habilitado.
+# Para sumar un proveedor nuevo: habilítalo en T3 y agrega su línea aquí.
+profiles:
+  reasoning-high:
+    - claudeAgent/claude-opus-5-5@xhigh
+    - codex/gpt-6.2-sol@xhigh
+  review:
+    - codex/gpt-6.2-sol@high
+    - claudeAgent/claude-opus-5-5@high
+  code:
+    - codex/gpt-6.2-sol@medium
+    - claudeAgent/claude-sonnet-5-5@high
+  standard:
+    - claudeAgent/claude-sonnet-5-5@medium
+    - codex/gpt-6.1-terra@medium
+  fast:
+    - claudeAgent/claude-haiku-5-5@low
+    - codex/gpt-6.2-astra@low
+
+# El escuadrón. `kind` es el rol que recibe delegate_task en T3.
+# `cross_provider: true` obliga a usar un proveedor distinto al que escribió.
+roles:
+  # Mando
+  tech-lead:
+    description: Orquesta la squad, divide el trabajo, delega, integra y decide cuándo consultar al humano.
+    profile: reasoning-high
+    kind: general
+  product-analyst:
+    description: Afina la tarea de Linear, detecta ambigüedades y escribe criterios de aceptación verificables.
+    profile: standard
+    kind: research
+  architect:
+    description: Diseña los cambios que cruzan repos y los contratos entre ellos; deja registro de las decisiones.
+    profile: reasoning-high
+    kind: design
+  planner:
+    description: Propone un plan de implementación. Se piden dos, de proveedores distintos, y el tech lead los fusiona.
+    profile: reasoning-high
+    kind: design
+  critic:
+    description: Cuestiona el plan antes de que llegue al humano para que solo se discuta lo importante.
+    profile: reasoning-high
+    kind: review
+    cross_provider: true
+
+  # Construcción
+  code-explorer:
+    description: Mapea dónde hay que tocar y entrega ese contexto a los demás.
+    profile: fast
+    kind: research
+  developer:
+    description: Implementa una subtarea en su propio worktree.
+    profile: code
+    kind: implementation
+  test-engineer:
+    description: Escribe primero las pruebas que fallan y cubre los casos borde.
+    profile: code
+    kind: test
+
+  # Calidad
+  reviewer:
+    description: Revisa el código escrito por la squad con el proveedor que no lo escribió.
+    profile: review
+    kind: review
+    cross_provider: true
+  security:
+    description: Revisa autenticación, secretos, inyecciones y datos personales.
+    profile: review
+    kind: review
+  data-specialist:
+    description: Revisa SQL, índices, planes de consulta y que las migraciones sean reversibles.
+    profile: reasoning-high
+    kind: review
+  browser-qa:
+    description: Prueba el flujo en la app y deja capturas como evidencia.
+    profile: standard
+    kind: test
+  performance:
+    description: Revisa latencia, consultas lentas y gasto en modelos.
+    profile: standard
+    kind: review
+
+  # Entrega
+  release-manager:
+    description: CI, despliegue y plan de reversa.
+    profile: standard
+    kind: general
+  post-deploy-watcher:
+    description: Vigila logs y errores después de desplegar y abre un bug si algo empeora.
+    profile: fast
+    kind: research
+  documenter:
+    description: PR, changelog, notas de versión y actualizaciones en Linear.
+    profile: fast
+    kind: general
+  bug-triage:
+    description: Reproduce los bugs que reporta QA y encuentra la causa antes de corregir.
+    profile: standard
+    kind: research
+
+  # Equipo
+  team-pr-reviewer:
+    description: Revisa los PRs de los colaboradores contra su tarea y los estándares; aprueba y hace squash and merge.
+    profile: review
+    kind: review
+  mentor:
+    description: Detecta errores que el equipo repite y propone reglas nuevas para el AGENTS.md del repo.
+    profile: standard
+    kind: research
+  knowledge-curator:
+    description: Convierte las correcciones del humano en reglas para no repetirlas.
+    profile: standard
+    kind: general
+
+# Cuándo la squad se detiene y consulta al humano.
+policy:
+  sensitive_paths:
+    - "**/migrations/**"
+    - "*.sql"
+    - "infra/**"
+    - "**/*.tf"
+    - "wrangler.jsonc"
+    - "wrangler.toml"
+    - ".env*"
+    - "**/secrets/**"
+    - ".github/workflows/**"
+  max_changed_lines: 800
+  task_budget_usd: 5
+  max_review_rounds: 3
+  plan_approval_sizes: [L, XL]
+  protected_environments: [production]

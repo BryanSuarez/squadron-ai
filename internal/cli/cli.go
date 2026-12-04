@@ -1,0 +1,420 @@
+// Package cli implementa el comando sq. Todas las salidas son JSON para que
+// los agentes de la squad las lean sin interpretar texto.
+package cli
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/models"
+	"github.com/BryanSuarez/squadron-ai/internal/policy"
+	"github.com/BryanSuarez/squadron-ai/internal/store"
+	"github.com/BryanSuarez/squadron-ai/internal/task"
+)
+
+// Version se completa al compilar con -ldflags "-X ...cli.Version=v0.1.0".
+var Version = "dev"
+
+const usage = `sq — SquadronAI: un escuadrón de agentes de IA especializados.
+
+Uso:
+  sq version
+  sq config validate                         valida squadron.yaml
+  sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
+  sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
+  sq task add -kind issue|pr-review -ref R -title T [-repo X]
+  sq task list [-all]
+  sq task show -id N
+  sq task move -id N -to ESTADO [-note TEXTO]
+  sq step add -task N -role R -provider P -model M -status ok|rejected|failed [-cost USD] [-duration 3m] [-summary TEXTO]
+
+Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
+`
+
+var errUsage = errors.New("uso inválido")
+
+// Run ejecuta sq y devuelve el código de salida. Recibe los flujos como
+// parámetros para poder probarlo sin tocar la terminal real.
+func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
+	a := app{stdin: stdin, stdout: stdout}
+	err := a.dispatch(ctx, args)
+	switch {
+	case err == nil:
+		return 0
+	case errors.Is(err, flag.ErrHelp):
+		fmt.Fprint(stdout, usage)
+		return 0
+	case errors.Is(err, errUsage):
+		fmt.Fprintf(stderr, "sq: %v\n\n%s", err, usage)
+		return 2
+	default:
+		fmt.Fprintf(stderr, "sq: %v\n", err)
+		return 1
+	}
+}
+
+type app struct {
+	stdin  io.Reader
+	stdout io.Writer
+}
+
+func (a app) dispatch(ctx context.Context, args []string) error {
+	if len(args) == 0 {
+		return flag.ErrHelp
+	}
+	cmd := args[0]
+	if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
+		cmd += " " + args[1]
+		args = args[1:]
+	}
+	rest := args[1:]
+	switch cmd {
+	case "version":
+		return a.print(map[string]string{"version": Version})
+	case "help", "-h", "--help":
+		return flag.ErrHelp
+	case "config validate":
+		return a.configValidate(rest)
+	case "models resolve":
+		return a.modelsResolve(rest)
+	case "policy check":
+		return a.policyCheck(ctx, rest)
+	case "task add":
+		return a.taskAdd(ctx, rest)
+	case "task list":
+		return a.taskList(ctx, rest)
+	case "task show":
+		return a.taskShow(ctx, rest)
+	case "task move":
+		return a.taskMove(ctx, rest)
+	case "step add":
+		return a.stepAdd(ctx, rest)
+	}
+	return fmt.Errorf("%w: comando %q desconocido", errUsage, cmd)
+}
+
+func (a app) print(v any) error {
+	enc := json.NewEncoder(a.stdout)
+	enc.SetIndent("", "  ")
+	enc.SetEscapeHTML(false)
+	return enc.Encode(v)
+}
+
+// flags crea un FlagSet que no imprime nada por su cuenta: los errores los
+// reporta Run con el formato de siempre.
+func flags(name string) *flag.FlagSet {
+	fs := flag.NewFlagSet(name, flag.ContinueOnError)
+	fs.SetOutput(io.Discard)
+	return fs
+}
+
+func parse(fs *flag.FlagSet, args []string) error {
+	if err := fs.Parse(args); err != nil {
+		if errors.Is(err, flag.ErrHelp) {
+			return err
+		}
+		return fmt.Errorf("%w: %s: %v", errUsage, fs.Name(), err)
+	}
+	if fs.NArg() > 0 {
+		return fmt.Errorf("%w: %s: argumentos sobrantes %v", errUsage, fs.Name(), fs.Args())
+	}
+	return nil
+}
+
+func required(fs *flag.FlagSet, names ...string) error {
+	set := map[string]bool{}
+	fs.Visit(func(f *flag.Flag) { set[f.Name] = true })
+	var missing []string
+	for _, n := range names {
+		if !set[n] {
+			missing = append(missing, "-"+n)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("%w: %s: faltan %s", errUsage, fs.Name(), strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+func loadConfig(path string) (*config.Config, error) {
+	if path == "" {
+		found, err := config.Find()
+		if err != nil {
+			return nil, err
+		}
+		path = found
+	}
+	return config.Load(path)
+}
+
+func openStore(ctx context.Context, path string) (*store.Store, error) {
+	if path == "" {
+		home, err := config.Home()
+		if err != nil {
+			return nil, err
+		}
+		path = filepath.Join(home, "squadron.db")
+	}
+	return store.Open(ctx, path)
+}
+
+func (a app) configValidate(args []string) error {
+	fs := flags("config validate")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	return a.print(map[string]any{"valid": true, "roles": len(c.Roles), "profiles": len(c.Profiles)})
+}
+
+func (a app) modelsResolve(args []string) error {
+	fs := flags("models resolve")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	role := fs.String("role", "", "rol de la squad")
+	avoid := fs.String("avoid", "", "proveedor a evitar (el que escribió el código)")
+	catalogPath := fs.String("catalog", "-", "JSON de orchestrator_capabilities; - = stdin")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "role"); err != nil {
+		return err
+	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	r, candidates, err := c.Role(*role)
+	if err != nil {
+		return err
+	}
+	if r.CrossProvider && *avoid == "" {
+		return fmt.Errorf("%w: el rol %q es de revisión cruzada: indica -avoid con el proveedor que escribió el código", errUsage, *role)
+	}
+	var data []byte
+	if *catalogPath == "-" {
+		data, err = io.ReadAll(a.stdin)
+	} else {
+		data, err = os.ReadFile(*catalogPath)
+	}
+	if err != nil {
+		return err
+	}
+	cat, err := models.ParseCatalog(data)
+	if err != nil {
+		return err
+	}
+	res, err := cat.Resolve(candidates, *avoid)
+	if err != nil {
+		reasons := make([]string, len(res.Skipped))
+		for i, s := range res.Skipped {
+			reasons[i] = s.Candidate + ": " + s.Reason
+		}
+		return fmt.Errorf("rol %q: %w (%s)", *role, err, strings.Join(reasons, "; "))
+	}
+	return a.print(struct {
+		Role    string        `json:"role"`
+		Kind    string        `json:"kind"`
+		Target  models.Target `json:"target"`
+		Skipped []models.Skip `json:"skipped,omitempty"`
+	}{*role, r.Kind, res.Target, res.Skipped})
+}
+
+func (a app) policyCheck(ctx context.Context, args []string) error {
+	fs := flags("policy check")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	dbPath := fs.String("db", "", "ruta de la base")
+	action := fs.String("action", "", "plan, merge o deploy")
+	size := fs.String("size", "", "tamaño de la tarea: S, M, L o XL")
+	env := fs.String("env", "", "entorno del despliegue")
+	files := fs.String("files", "", "archivos del PR separados por coma")
+	lines := fs.Int("lines", 0, "líneas cambiadas")
+	issue := fs.String("issue", "", "tarea de Linear enlazada")
+	taskID := fs.Int64("task", 0, "tarea: suma su gasto acumulado")
+	round := fs.Int("round", 0, "ronda de revisión")
+	disagree := fs.Bool("disagree", false, "los revisores no coinciden")
+	irreversible := fs.Bool("irreversible", false, "el cambio no se puede revertir")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "action"); err != nil {
+		return err
+	}
+	act := policy.Action(*action)
+	if act != policy.ActionPlan && act != policy.ActionMerge && act != policy.ActionDeploy {
+		return fmt.Errorf("%w: -action %q: se espera plan, merge o deploy", errUsage, *action)
+	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	change := policy.Change{
+		Action: act, Size: *size, Environment: *env, ChangedLines: *lines, LinkedIssue: *issue,
+		ReviewRound: *round, Disagreement: *disagree, Irreversible: *irreversible,
+	}
+	if *files != "" {
+		change.Files = strings.Split(*files, ",")
+	}
+	if *taskID != 0 {
+		s, err := openStore(ctx, *dbPath)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		if change.CostUSD, err = s.TaskCost(ctx, *taskID); err != nil {
+			return err
+		}
+	}
+	return a.print(c.Policy.Evaluate(change))
+}
+
+func (a app) taskAdd(ctx context.Context, args []string) error {
+	fs := flags("task add")
+	dbPath := fs.String("db", "", "ruta de la base")
+	kind := fs.String("kind", "", "issue o pr-review")
+	ref := fs.String("ref", "", "AI-123 u owner/repo#45")
+	title := fs.String("title", "", "título")
+	repo := fs.String("repo", "", "repositorio")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "kind", "ref", "title"); err != nil {
+		return err
+	}
+	k, err := task.ParseKind(*kind)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	t, created, err := s.AddTask(ctx, k, *ref, *title, *repo)
+	if err != nil {
+		return err
+	}
+	return a.print(map[string]any{"created": created, "task": t})
+}
+
+func (a app) taskList(ctx context.Context, args []string) error {
+	fs := flags("task list")
+	dbPath := fs.String("db", "", "ruta de la base")
+	all := fs.Bool("all", false, "incluir tareas cerradas")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	tasks, err := s.ListTasks(ctx, *all)
+	if err != nil {
+		return err
+	}
+	if tasks == nil {
+		tasks = []store.Task{} // [] en vez de null
+	}
+	return a.print(tasks)
+}
+
+func (a app) taskShow(ctx context.Context, args []string) error {
+	fs := flags("task show")
+	dbPath := fs.String("db", "", "ruta de la base")
+	id := fs.Int64("id", 0, "id de la tarea")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "id"); err != nil {
+		return err
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	t, err := s.Task(ctx, *id)
+	if err != nil {
+		return err
+	}
+	events, err := s.Events(ctx, *id)
+	if err != nil {
+		return err
+	}
+	cost, err := s.TaskCost(ctx, *id)
+	if err != nil {
+		return err
+	}
+	return a.print(map[string]any{"task": t, "events": events, "costUsd": cost})
+}
+
+func (a app) taskMove(ctx context.Context, args []string) error {
+	fs := flags("task move")
+	dbPath := fs.String("db", "", "ruta de la base")
+	id := fs.Int64("id", 0, "id de la tarea")
+	to := fs.String("to", "", "estado destino")
+	note := fs.String("note", "", "motivo")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "id", "to"); err != nil {
+		return err
+	}
+	st, err := task.ParseState(*to)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	t, err := s.MoveTask(ctx, *id, st, *note)
+	if err != nil {
+		return err
+	}
+	return a.print(t)
+}
+
+func (a app) stepAdd(ctx context.Context, args []string) error {
+	fs := flags("step add")
+	dbPath := fs.String("db", "", "ruta de la base")
+	var st store.Step
+	fs.Int64Var(&st.TaskID, "task", 0, "id de la tarea")
+	fs.StringVar(&st.Role, "role", "", "rol que hizo el trabajo")
+	fs.StringVar(&st.Provider, "provider", "", "proveedor")
+	fs.StringVar(&st.Model, "model", "", "modelo")
+	fs.StringVar(&st.Status, "status", "", "ok, rejected o failed")
+	fs.Float64Var(&st.CostUSD, "cost", 0, "costo en dólares")
+	fs.DurationVar(&st.Duration, "duration", 0, "duración, por ejemplo 3m20s")
+	fs.StringVar(&st.Summary, "summary", "", "resumen del resultado")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "task", "role", "provider", "model", "status"); err != nil {
+		return err
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	id, err := s.RecordStep(ctx, st)
+	if err != nil {
+		return err
+	}
+	return a.print(map[string]any{"stepId": id, "recordedAt": time.Now().UTC()})
+}

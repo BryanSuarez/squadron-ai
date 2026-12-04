@@ -1,0 +1,32 @@
+{
+  "providers": [
+    {
+      "providerInstanceId": "codex",
+      "driverKind": "codex",
+      "models": [
+        {"id": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "values": ["low", "medium", "high", "xhigh", "max", "ultra"]}, {"id": "serviceTier", "values": ["default", "priority"]}]},
+        {"id": "gpt-6.2-astra", "options": [{"id": "reasoningEffort", "values": ["low", "medium", "high", "xhigh", "max", "ultra"]}]}
+      ],
+      "canRunChildTask": true,
+      "constraints": []
+    },
+    {
+      "providerInstanceId": "claudeAgent",
+      "driverKind": "claudeAgent",
+      "models": [
+        {"id": "claude-opus-5-5", "options": [{"id": "effort", "values": ["low", "medium", "high", "xhigh", "max", "ultrathink"]}, {"id": "fastMode", "values": [false, true]}]},
+        {"id": "claude-haiku-5-5", "options": [{"id": "effort", "values": ["low", "medium", "high"]}]},
+        {"id": "claude-fixed", "options": []}
+      ],
+      "canRunChildTask": true,
+      "constraints": []
+    },
+    {
+      "providerInstanceId": "grok",
+      "driverKind": "grok",
+      "models": [{"id": "grok-build"}],
+      "canRunChildTask": false,
+      "constraints": ["Provider instance is disabled."]
+    }
+  ]
+}
