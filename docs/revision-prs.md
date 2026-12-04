@@ -76,16 +76,74 @@ cuenta de servicio, crea un token para ella, guárdalo en una variable de
 entorno y apúntala en `review.bot_token_env`. Aprobar y mergear siempre usa tu
 cuenta: la responsabilidad del merge es humana.
 
-## Programarlo
+## Disparo automático
 
-La revisión puede correr sola tres veces al día con una tarea programada de T3
-Code en el proyecto donde vive `sq`, con este prompt:
+La revisión arranca sola cuando alguien te pide revisión, sin que abras nada.
 
-> Usa la skill squadron-pr-review: revisa la cola de PRs del equipo. Lo que
-> necesite mi decisión, déjalo listo con su propuesta y avísame al final.
+```
+GitHub: piden revisión a @tu-usuario
+   → webhook de la org (evento pull_request, firmado con un secreto)
+   → tarea programada de T3 Code de tipo webhook
+   → hilo nuevo en el proyecto SquadronAI: skill squadron-pr-review
+```
 
-Mientras estés en calibración, la corrida deja las propuestas pendientes; las
-apruebas cuando la leas.
+- **Webhook al instante.** T3 filtra el evento: `pull_request`, acción
+  `review_requested` y `requested_reviewer.login` igual a tu usuario. Verifica
+  la firma `X-Hub-Signature-256` y descarta las entregas repetidas. Si T3 está
+  cerrado, el relay guarda el evento hasta 24 horas.
+- **Barrido de respaldo.** Una tarea programada corre la misma skill a las
+  9:00, 13:00 y 17:00 de lunes a viernes. Atiende lo que no trae webhook: el
+  CI que pasó a verde, los commits nuevos de un autor que no volvió a pedir
+  revisión y los eventos perdidos.
+- **El webhook solo avisa.** La cola sale de `sq pr sync`, nunca del cuerpo
+  del webhook. Un PR no puede inyectar instrucciones por esa vía.
+
+Cuando el autor corrige y pulsa **Re-request review**, GitHub vuelve a enviar
+`review_requested` y la squad re-revisa al momento.
+
+### Configurarlo (una vez por tech lead)
+
+Requiere T3 Connect activado en T3 Code: sin él, T3 no entrega URL de webhook.
+
+1. Genera el secreto con permisos privados:
+
+   ```sh
+   (umask 077; openssl rand -hex 32 > ~/.squadron/webhook.secret)
+   ```
+
+2. Pídele a tu agente en T3: «programa la revisión automática de PRs con
+   webhook». Crea, en el proyecto de `squadron-ai`, una tarea programada de
+   tipo webhook con:
+   - filtros: `headers.x-github-event` = `pull_request`, `body.action` =
+     `review_requested` y `body.requested_reviewer.login` = tu usuario;
+   - firma: cabecera `x-hub-signature-256`, hex, prefijo `sha256=`, con el
+     secreto del paso 1;
+   - `dedupe.replayKey` = `{{headers.x-github-delivery}}`, para que una
+     reentrega de GitHub no dispare otra corrida, y `coalesceKey` =
+     `{{body.pull_request.html_url}}`;
+   - un hilo nuevo por corrida.
+
+   T3 devuelve la URL. Guárdala igual de privada; lleva un token:
+   `(umask 077; echo '<url>' > ~/.squadron/webhook.url)`. `umask` no cambia
+   un archivo que ya existía: asegúralo con
+   `chmod 600 ~/.squadron/webhook.secret ~/.squadron/webhook.url`.
+3. Dale a `gh` permiso para webhooks de organización (abre el navegador):
+   `gh auth refresh -h github.com -s admin:org_hook`.
+4. Crea el webhook en la org:
+
+   ```sh
+   gh api orgs/<ORG>/hooks --input - <<JSON
+   {"name": "web", "active": true, "events": ["pull_request"],
+    "config": {"url": "$(cat ~/.squadron/webhook.url)", "content_type": "json",
+               "secret": "$(cat ~/.squadron/webhook.secret)", "insecure_ssl": "0"}}
+   JSON
+   ```
+
+5. Pruébalo pidiéndote revisión en un PR: aparece un hilo nuevo en el
+   proyecto SquadronAI de T3.
+
+Mientras estés en calibración, cada hilo deja las propuestas pendientes y las
+apruebas cuando lo abras.
 
 ## Kit para el equipo
 

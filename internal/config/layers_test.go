@@ -1,0 +1,140 @@
+package config
+
+import (
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"testing"
+
+	"go.yaml.in/yaml/v3"
+
+	squadron "github.com/BryanSuarez/squadron-ai"
+)
+
+func TestMerge(t *testing.T) {
+	base := `
+review: {mode: calibration, issue_keys: [AI, TOK], max_comments: 25}
+roles: {dev: {description: "007", profile: fast, kind: implementation}}
+`
+	user := `
+review: {issue_keys: [ZZ]}
+roles: {dev: {profile: deep}}
+`
+	out, err := Merge([]byte(base), []byte(user))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got struct {
+		Review struct {
+			Mode        string   `yaml:"mode"`
+			IssueKeys   []string `yaml:"issue_keys"`
+			MaxComments int      `yaml:"max_comments"`
+		} `yaml:"review"`
+		Roles map[string]Role `yaml:"roles"`
+	}
+	if err := yaml.Unmarshal(out, &got); err != nil {
+		t.Fatal(err)
+	}
+	dev := got.Roles["dev"]
+	if got.Review.Mode != "calibration" || got.Review.MaxComments != 25 || !slices.Equal(got.Review.IssueKeys, []string{"ZZ"}) {
+		t.Errorf("review = %+v: los mapas se mezclan y las listas se reemplazan", got.Review)
+	}
+	if dev.Profile != "deep" || dev.Kind != "implementation" || dev.Description != "007" {
+		t.Errorf("dev = %+v: se esperaba la mezcla sin perder el texto \"007\"", dev)
+	}
+}
+
+func TestMergeRejectsEmptySection(t *testing.T) {
+	_, err := Merge([]byte("policy: {max_lines: 800}\n"), []byte("policy:\n"))
+	if err == nil || !strings.Contains(err.Error(), "policy") {
+		t.Fatalf("un policy: vacío no puede borrar las protecciones; err = %v", err)
+	}
+}
+
+func writeUser(t *testing.T, content string) string {
+	t.Helper()
+	p := filepath.Join(t.TempDir(), "squadron.yaml")
+	if err := os.WriteFile(p, []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return p
+}
+
+func TestLoadLayered(t *testing.T) {
+	l, err := LoadLayered(squadron.DefaultConfig, writeUser(t, UserTemplate))
+	if err != nil {
+		t.Fatalf("la plantilla del usuario debe ser válida: %v", err)
+	}
+	if len(l.Roles) == 0 || !l.Review.Calibrating() || len(l.Sources) != 2 {
+		t.Fatalf("la plantilla vacía debe heredar todo: %+v", l.Sources)
+	}
+
+	l, err = LoadLayered(squadron.DefaultConfig, writeUser(t, `
+version: 1
+review: {mode: publish, issue_keys: [ZZ]}
+pricing: {claude-opus-5-5: {input: 5, cached: 0.5, output: 25}}
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Review.Calibrating() || !slices.Equal(l.Review.IssueKeys, []string{"ZZ"}) || l.Review.CommentLimit() != 25 {
+		t.Fatalf("review = %+v", l.Review)
+	}
+	if _, ok := l.Pricing["claude-opus-5-5"]; !ok || len(l.Roles) == 0 {
+		t.Fatalf("pricing = %v, roles = %d", l.Pricing, len(l.Roles))
+	}
+}
+
+func TestLoadLayeredRejects(t *testing.T) {
+	for name, content := range map[string]string{
+		"campo desconocido": "version: 1\nreveiw: {mode: publish}\n",
+		"valor inválido":    "version: 1\nreview: {mode: a-veces}\n",
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := writeUser(t, content)
+			_, err := LoadLayered(squadron.DefaultConfig, p)
+			if err == nil || !strings.Contains(err.Error(), p) {
+				t.Fatalf("se esperaba un error que nombre el archivo; err = %v", err)
+			}
+		})
+	}
+}
+
+func TestLoadLayeredWithoutUserFile(t *testing.T) {
+	t.Chdir(t.TempDir())
+	t.Setenv("HOME", t.TempDir())
+	l, err := LoadLayered(squadron.DefaultConfig, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(l.Sources, []string{"defaults"}) || len(l.Roles) == 0 {
+		t.Fatalf("sin archivo deben bastar los valores por defecto: %v", l.Sources)
+	}
+}
+
+func TestLoadLayeredBrokenFile(t *testing.T) {
+	dir := t.TempDir()
+	t.Chdir(dir)
+	t.Setenv("HOME", t.TempDir())
+	if err := os.Symlink(filepath.Join(dir, "no-existe.yaml"), "squadron.yaml"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := LoadLayered(squadron.DefaultConfig, ""); err == nil {
+		t.Fatal("un squadron.yaml roto no puede tomarse como ausente")
+	}
+}
+
+func TestLoadLayeredRejectsFloatVersion(t *testing.T) {
+	if _, err := LoadLayered(squadron.DefaultConfig, writeUser(t, "version: 1.5\n")); err == nil {
+		t.Fatal("version: 1.5 no es una versión válida")
+	}
+}
+
+func TestMergeRejectsMergeKeys(t *testing.T) {
+	user := "base: &b {max_comments: 7}\nreview:\n  <<: *b\n"
+	_, err := Merge([]byte("review: {max_comments: 25}\n"), []byte(user))
+	if err == nil || !strings.Contains(err.Error(), "<<") {
+		t.Fatalf("<< no puede perder su valor en silencio; err = %v", err)
+	}
+}

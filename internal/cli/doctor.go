@@ -1,0 +1,285 @@
+package cli
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io/fs"
+	"os"
+	"os/exec"
+	"path"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+
+	squadron "github.com/BryanSuarez/squadron-ai"
+	"github.com/BryanSuarez/squadron-ai/internal/config"
+)
+
+// releaseRepo es donde se publican las versiones de sq.
+const releaseRepo = "BryanSuarez/squadron-ai"
+
+// Check es una verificación de sq doctor.
+type Check struct {
+	Name   string `json:"name"`
+	Status string `json:"status"` // ok, warn o error
+	Detail string `json:"detail"`
+	Fix    string `json:"fix,omitempty"`
+}
+
+const (
+	checkOK    = "ok"
+	checkWarn  = "warn"
+	checkError = "error"
+)
+
+// doctor revisa la instalación de punta a punta y dice cómo arreglar cada
+// problema. Un warn no impide trabajar; un error sí.
+func (a app) doctor(ctx context.Context, args []string) error {
+	flagSet := flags("doctor")
+	cfgPath := flagSet.String("config", "", "ruta de squadron.yaml")
+	dbPath := flagSet.String("db", "", "ruta de la base")
+	home, _ := os.UserHomeDir()
+	claudeDir := flagSet.String("claude-dir", filepath.Join(home, ".claude", "skills"), "skills de Claude")
+	codexDir := flagSet.String("codex-dir", filepath.Join(home, ".codex", "skills"), "skills de Codex")
+	if err := parse(flagSet, args); err != nil {
+		return err
+	}
+	checks := []Check{
+		pathCheck(),
+		a.ghCheck(ctx),
+		configCheck(*cfgPath),
+		dbCheck(*dbPath),
+		skillsCheck("Claude", *claudeDir),
+		skillsCheck("Codex", *codexDir),
+		toolCheck("claude", "Claude Code", "instala Claude Code: https://claude.com/claude-code"),
+		toolCheck("codex", "Codex", "instala Codex: npm install -g @openai/codex"),
+		a.releaseCheck(ctx),
+	}
+	ok := true
+	for _, c := range checks {
+		if c.Status == checkError {
+			ok = false
+		}
+	}
+	if err := a.print(map[string]any{"ok": ok, "version": Version, "checks": checks}); err != nil {
+		return err
+	}
+	if !ok {
+		return errReported
+	}
+	return nil
+}
+
+func pathCheck() Check {
+	c := Check{Name: "path"}
+	exe, err := os.Executable()
+	if err != nil {
+		c.Status, c.Detail = checkWarn, "no pude ubicar el binario de sq: "+err.Error()
+		return c
+	}
+	exe, _ = filepath.EvalSymlinks(exe)
+	found, err := exec.LookPath("sq")
+	if err != nil {
+		c.Status = checkWarn
+		c.Detail = "sq no está en el PATH: los agentes no lo van a encontrar"
+		c.Fix = fmt.Sprintf(`echo 'export PATH="%s:$PATH"' >> ~/.zshrc y abre otra terminal`, filepath.Dir(exe))
+		return c
+	}
+	if real, _ := filepath.EvalSymlinks(found); real != exe {
+		c.Status = checkWarn
+		c.Detail = fmt.Sprintf("el sq del PATH (%s) no es este binario (%s)", found, exe)
+		c.Fix = "borra el binario viejo o ajusta el orden del PATH"
+		return c
+	}
+	c.Status, c.Detail = checkOK, found
+	return c
+}
+
+func (a app) ghCheck(ctx context.Context) Check {
+	c := Check{Name: "gh"}
+	if _, err := a.gh(ctx, nil, nil, "auth", "status"); err != nil {
+		c.Status = checkError
+		c.Detail = "gh no tiene sesión o no está instalado: " + firstLine(err.Error())
+		c.Fix = "instala gh (brew install gh) y corre gh auth login"
+		return c
+	}
+	c.Status, c.Detail = checkOK, "sesión activa"
+	return c
+}
+
+func configCheck(path string) Check {
+	c := Check{Name: "config"}
+	l, err := config.LoadLayered(squadron.DefaultConfig, path)
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		c.Fix = "corrige el archivo o créalo de nuevo con sq config init"
+		return c
+	}
+	c.Status, c.Detail = checkOK, strings.Join(l.Sources, " + ")
+	if len(l.Sources) == 1 {
+		c.Fix = "opcional: sq config init para tus prefijos de Linear y precios"
+	}
+	return c
+}
+
+func dbCheck(path string) Check {
+	c := Check{Name: "db"}
+	if path == "" {
+		home, err := config.Home()
+		if err != nil {
+			c.Status, c.Detail = checkError, err.Error()
+			return c
+		}
+		path = filepath.Join(home, "squadron.db")
+	}
+	// doctor no crea ni migra la base: solo comprueba que se pueda leer.
+	if _, err := os.Lstat(path); errors.Is(err, fs.ErrNotExist) {
+		c.Status, c.Detail = checkOK, path+" aún no existe: se crea al primer uso"
+		return c
+	}
+	f, err := os.Open(path)
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		c.Fix = "revisa el archivo o el enlace de la base"
+		return c
+	}
+	info, err := f.Stat()
+	f.Close()
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		return c
+	}
+	c.Status, c.Detail = checkOK, fmt.Sprintf("%s (%d KB)", path, info.Size()/1024)
+	return c
+}
+
+// skillsCheck compara las skills instaladas con las que trae este binario.
+func skillsCheck(provider, dir string) Check {
+	c := Check{Name: "skills " + strings.ToLower(provider)}
+	entries, err := fs.ReadDir(squadron.Files, "skills")
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		return c
+	}
+	var missing, stale []string
+	for _, e := range entries {
+		switch skillState(e.Name(), filepath.Join(dir, e.Name())) {
+		case "missing":
+			missing = append(missing, e.Name())
+		case "stale":
+			stale = append(stale, e.Name())
+		}
+	}
+	switch {
+	case len(missing) > 0:
+		c.Status, c.Detail = checkWarn, fmt.Sprintf("faltan en %s: %s", dir, strings.Join(missing, ", "))
+	case len(stale) > 0:
+		c.Status, c.Detail = checkWarn, fmt.Sprintf("desactualizadas en %s: %s", dir, strings.Join(stale, ", "))
+	default:
+		c.Status, c.Detail = checkOK, fmt.Sprintf("%d al día en %s", len(entries), dir)
+		return c
+	}
+	c.Fix = "sq skills install y reinicia " + provider
+	return c
+}
+
+func skillState(name, dir string) string {
+	root := path.Join("skills", name)
+	state := "ok"
+	err := fs.WalkDir(squadron.Files, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		want, err := fs.ReadFile(squadron.Files, p)
+		if err != nil {
+			return err
+		}
+		got, err := os.ReadFile(filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(p, root))))
+		if err != nil {
+			state = "missing"
+			return fs.SkipAll
+		}
+		if !bytes.Equal(got, want) {
+			state = "stale"
+		}
+		return nil
+	})
+	if err != nil {
+		return "missing"
+	}
+	return state
+}
+
+func toolCheck(bin, name, fix string) Check {
+	c := Check{Name: bin}
+	p, err := exec.LookPath(bin)
+	if err != nil {
+		c.Status, c.Detail, c.Fix = checkWarn, name+" no está en el PATH", fix
+		return c
+	}
+	c.Status, c.Detail = checkOK, p
+	return c
+}
+
+func (a app) releaseCheck(ctx context.Context) Check {
+	c := Check{Name: "update"}
+	latest, err := a.latestRelease(ctx)
+	if err != nil {
+		c.Status, c.Detail = checkWarn, "no pude consultar la última versión: "+firstLine(err.Error())
+		return c
+	}
+	switch older, known := olderThan(Version, latest); {
+	case !known:
+		c.Status, c.Detail = checkOK, fmt.Sprintf("compilado desde el código (%s); la última publicada es %s", Version, latest)
+	case older:
+		c.Status, c.Detail, c.Fix = checkWarn, fmt.Sprintf("tienes %s y ya salió %s", Version, latest), "sq update"
+	default:
+		c.Status, c.Detail = checkOK, "al día ("+Version+")"
+	}
+	return c
+}
+
+func (a app) latestRelease(ctx context.Context) (string, error) {
+	out, err := a.gh(ctx, nil, nil, "release", "view", "-R", releaseRepo, "--json", "tagName", "-q", ".tagName")
+	if err != nil {
+		if strings.Contains(err.Error(), "release not found") {
+			return "", fmt.Errorf("aún no hay versiones publicadas en %s", releaseRepo)
+		}
+		return "", fmt.Errorf("consultar la última versión de %s: %w", releaseRepo, err)
+	}
+	tag := strings.TrimSpace(string(out))
+	if !release.MatchString(tag) {
+		return "", fmt.Errorf("la última versión de %s (%q) no es del canal estable vX.Y.Z", releaseRepo, tag)
+	}
+	return tag, nil
+}
+
+// release es el formato de una versión publicada en el canal estable.
+var release = regexp.MustCompile(`^v(\d+)\.(\d+)\.(\d+)$`)
+
+// olderThan dice si la versión current es anterior a latest. known = false
+// si current no es una versión publicada: un hash, dev o un build local
+// (v0.4.0-3-gabc, v0.4.0-dirty). Esos no se comparan ni se pisan sin -force,
+// porque pueden traer cambios que el release no tiene.
+func olderThan(current, latest string) (older, known bool) {
+	c, l := release.FindStringSubmatch(current), release.FindStringSubmatch(latest)
+	if c == nil || l == nil {
+		return false, false
+	}
+	for i := 1; i <= 3; i++ {
+		ci, _ := strconv.Atoi(c[i])
+		li, _ := strconv.Atoi(l[i])
+		if ci != li {
+			return ci < li, true
+		}
+	}
+	return false, true
+}
+
+func firstLine(s string) string {
+	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
+	return s
+}

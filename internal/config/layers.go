@@ -1,0 +1,154 @@
+package config
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+)
+
+// Loaded es la configuración efectiva y de dónde salió.
+type Loaded struct {
+	*Config
+	// Sources: "defaults" y, si existe, la ruta del archivo del usuario.
+	Sources []string
+}
+
+// LoadLayered aplica el archivo del usuario sobre los valores por defecto
+// que trae sq. path vacío busca squadron.yaml como Find; si no hay ninguno,
+// basta con los valores por defecto. Así una versión nueva de sq trae sus
+// secciones nuevas sin que cada dev tenga que copiarlas a su archivo.
+func LoadLayered(defaults []byte, path string) (*Loaded, error) {
+	if path == "" {
+		found, err := Find()
+		if err != nil && !errors.Is(err, ErrNoConfig) {
+			return nil, err
+		}
+		if err != nil {
+			c, err := Parse(defaults)
+			if err != nil {
+				return nil, fmt.Errorf("valores por defecto de sq: %w", err)
+			}
+			return &Loaded{Config: c, Sources: []string{"defaults"}}, nil
+		}
+		path = found
+	}
+	user, err := os.ReadFile(path)
+	if err != nil {
+		return nil, err
+	}
+	// Los campos desconocidos se buscan en el archivo del usuario y no en
+	// la mezcla, para que el error apunte a la línea que escribió.
+	if err := strictFields(user); err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	merged, err := Merge(defaults, user)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", path, err)
+	}
+	c, err := Parse(merged)
+	if err != nil {
+		return nil, fmt.Errorf("%s sobre los valores por defecto: %w", path, err)
+	}
+	return &Loaded{Config: c, Sources: []string{"defaults", path}}, nil
+}
+
+func strictFields(data []byte) error {
+	var c Config
+	dec := yaml.NewDecoder(bytes.NewReader(data))
+	dec.KnownFields(true)
+	if err := dec.Decode(&c); err != nil && !errors.Is(err, io.EOF) {
+		return err
+	}
+	// yaml convierte 1.5 en 1 sin avisar: la versión tiene que ser un entero.
+	var v struct {
+		Version yaml.Node `yaml:"version"`
+	}
+	if err := yaml.Unmarshal(data, &v); err != nil {
+		return err
+	}
+	if v.Version.Kind != 0 && v.Version.Tag != "!!int" {
+		return fmt.Errorf("version %q: se espera un entero", v.Version.Value)
+	}
+	return nil
+}
+
+// Merge combina dos documentos YAML: los mapas se mezclan clave por clave y
+// todo lo demás (listas, números, textos) lo reemplaza override. Trabaja
+// sobre los nodos para que cada valor conserve cómo se escribió ("007" sigue
+// siendo texto). Una clave vacía (nula) que borraría una sección por defecto
+// es un error: así un "policy:" suelto no apaga las protecciones.
+func Merge(base, override []byte) ([]byte, error) {
+	var b, o yaml.Node
+	if err := yaml.Unmarshal(base, &b); err != nil {
+		return nil, fmt.Errorf("base: %w", err)
+	}
+	if err := yaml.Unmarshal(override, &o); err != nil {
+		return nil, err
+	}
+	if len(o.Content) == 0 { // archivo vacío o solo comentarios
+		return base, nil
+	}
+	if len(b.Content) == 0 || b.Content[0].Kind != yaml.MappingNode || o.Content[0].Kind != yaml.MappingNode {
+		return nil, errors.New("se espera un mapa de claves en la raíz")
+	}
+	if err := mergeNodes(b.Content[0], o.Content[0], ""); err != nil {
+		return nil, err
+	}
+	return yaml.Marshal(&b)
+}
+
+func mergeNodes(base, override *yaml.Node, prefix string) error {
+	for i := 0; i+1 < len(override.Content); i += 2 {
+		key, val := override.Content[i], override.Content[i+1]
+		name := prefix + key.Value
+		if key.Tag == "!!merge" {
+			return fmt.Errorf("%s: no se admiten claves de mezcla (<<) sobre los valores por defecto: escribe cada clave", strings.TrimSuffix(prefix, ".")+"<<")
+		}
+		j := mapIndex(base, key.Value)
+		switch {
+		case j < 0:
+			base.Content = append(base.Content, key, val)
+		case val.Tag == "!!null" && base.Content[j+1].Tag != "!!null":
+			return fmt.Errorf("%s está vacío y borraría los valores por defecto: escribe el valor explícito o borra la clave", name)
+		case base.Content[j+1].Kind == yaml.MappingNode && val.Kind == yaml.MappingNode:
+			if err := mergeNodes(base.Content[j+1], val, name+"."); err != nil {
+				return err
+			}
+		default:
+			base.Content[j+1] = val
+		}
+	}
+	return nil
+}
+
+func mapIndex(m *yaml.Node, key string) int {
+	for i := 0; i+1 < len(m.Content); i += 2 {
+		if m.Content[i].Value == key {
+			return i
+		}
+	}
+	return -1
+}
+
+// UserTemplate es el archivo inicial de un dev: solo lo personal. El resto
+// viene de los valores por defecto de sq.
+const UserTemplate = `# Tu configuración de SquadronAI. Escribe solo lo que quieras cambiar: lo
+# demás viene de los valores por defecto de sq (squadron.example.yaml en el
+# repo), y una versión nueva de sq trae sus cambios sin tocar este archivo.
+version: 1
+
+# Revisión de PRs: calibration pide tu aprobación antes de publicar cada
+# revisión; publish la publica directo.
+# review:
+#   mode: calibration
+#   issue_keys: [AI, TOK, SHA]
+
+# Precios en dólares por millón de tokens, para que el tope de gasto sea real.
+# pricing:
+#   claude-opus-5-5: {input: 0, cached: 0, output: 0}
+`

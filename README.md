@@ -70,19 +70,28 @@ sq policy check -action merge -issue AI-12 -lines 120 -files src/a.go,db/migrati
 
 ## Instalación
 
-```sh
-make install                      # compila e instala sq en $(go env GOPATH)/bin (agrégalo al PATH)
-mkdir -p ~/.squadron
-cp squadron.example.yaml ~/.squadron/squadron.yaml
-sq config validate
-```
+Sin Go, con el binario publicado: sigue [`docs/equipo.md`](docs/equipo.md#instalación-5-minutos).
+Funciona en macOS y Linux (arm64 y amd64) y verifica la atestación de
+procedencia antes de instalar. Después, `sq doctor` revisa la instalación y
+dice cómo arreglar lo que falte.
+
+| Instalaste con | Para actualizar |
+|---|---|
+| El binario publicado | `sq update` (verifica checksum y atestación) |
+| `make install` desde el código | `git pull && make install && sq skills install` |
+
+`~/.squadron/squadron.yaml` guarda solo lo que cambias (`sq config init` lo
+crea): se aplica sobre [`squadron.example.yaml`](squadron.example.yaml), que
+viaja dentro de `sq`.
 
 El estado vive en `~/.squadron/squadron.db` (SQLite).
 
 ## Comandos
 
 ```
-sq config validate
+sq doctor                                      revisa la instalación
+sq update [-check]                             última versión publicada
+sq config init | validate
 sq roles list                                  el escuadrón y sus instrucciones
 sq models resolve -role R [-avoid P]
 sq delegate -role R -catalog F [-task N] [-context F|-]
