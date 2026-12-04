@@ -185,3 +185,28 @@ policy:
   max_review_rounds: 3
   plan_approval_sizes: [L, XL]
   protected_environments: [production]
+
+# Revisión de los PRs del equipo (sq pr …).
+review:
+  # calibration: cada revisión que la squad quiere publicar te llega primero a
+  # ti (compuerta publish) y se publica solo el texto que apruebes. Pásalo a
+  # publish cuando `sq trust` muestre que coincides con la squad.
+  mode: calibration
+  # Prefijos de Linear para encontrar la tarea en el título, la rama o la
+  # descripción del PR. Vacío = cualquier ABC-123 en mayúsculas.
+  issue_keys: [AI, TOK, SHA]
+  # Un repo sin checks de CI no se mergea sin ti.
+  allow_no_checks: false
+  # Variable de entorno con el token de una cuenta de servicio para publicar
+  # las revisiones. Vacía = tu cuenta de gh. Aprobar y mergear siempre usa tu
+  # cuenta.
+  bot_token_env: ""
+  max_comments: 25
+
+# Precios en dólares por millón de tokens, para que el tope de gasto
+# (policy.task_budget_usd) sea real. sq no trae precios: cópialos de la página
+# oficial de cada proveedor. Un modelo sin precio no suma y sq lo avisa en
+# unpricedModels.
+pricing: {}
+#  claude-opus-5-5: {input: 0, cached: 0, output: 0}
+#  gpt-6.2-sol:     {input: 0, cached: 0, output: 0}

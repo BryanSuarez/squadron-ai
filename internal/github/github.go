@@ -1,0 +1,329 @@
+// Package github lee y escribe PRs a través del CLI gh, que ya tiene la
+// sesión del humano. sq no guarda tokens: usa los de gh.
+//
+// Todo pasa por un Runner para poder probarlo sin red.
+package github
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"os"
+	"os/exec"
+	"regexp"
+	"slices"
+	"strconv"
+	"strings"
+	"time"
+)
+
+// Runner ejecuta gh con los argumentos dados y devuelve su salida estándar.
+// env se agrega al entorno del proceso (por ejemplo GH_TOKEN=…).
+type Runner func(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error)
+
+// CLI es el Runner real: ejecuta el binario gh.
+func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error) {
+	cmd := exec.CommandContext(ctx, "gh", args...)
+	cmd.Env = append(os.Environ(), env...)
+	if stdin != nil {
+		cmd.Stdin = bytes.NewReader(stdin)
+	}
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
+	if err != nil {
+		msg := strings.TrimSpace(stderr.String())
+		if msg == "" {
+			msg = err.Error()
+		}
+		return nil, fmt.Errorf("gh %s: %s", strings.Join(args[:min(len(args), 3)], " "), msg)
+	}
+	return out, nil
+}
+
+// Client habla con GitHub. writeEnv se usa solo al publicar revisiones: así
+// los comentarios pueden salir de una cuenta de servicio mientras la
+// aprobación y el merge salen de la cuenta del humano.
+type Client struct {
+	run      Runner
+	writeEnv []string
+}
+
+func New(run Runner, writeEnv []string) *Client { return &Client{run: run, writeEnv: writeEnv} }
+
+// Summary es un PR tal como lo devuelve la búsqueda.
+type Summary struct {
+	Repo   string `json:"repo"`
+	Number int    `json:"number"`
+	Title  string `json:"title"`
+}
+
+func (s Summary) Ref() string { return Ref(s.Repo, s.Number) }
+
+// Ref es la referencia de un PR en sq: owner/repo#N.
+func Ref(repo string, number int) string { return fmt.Sprintf("%s#%d", repo, number) }
+
+var refRe = regexp.MustCompile(`^([\w.-]+/[\w.-]+)#(\d+)$`)
+
+// ParseRef separa owner/repo#N.
+func ParseRef(ref string) (repo string, number int, err error) {
+	m := refRe.FindStringSubmatch(ref)
+	if m == nil {
+		return "", 0, fmt.Errorf("referencia de PR %q: se espera owner/repo#N", ref)
+	}
+	n, _ := strconv.Atoi(m[2])
+	return m[1], n, nil
+}
+
+// PR es lo que sq necesita de un pull request para decidir.
+type PR struct {
+	Repo           string    `json:"repo"`
+	Number         int       `json:"number"`
+	Title          string    `json:"title"`
+	URL            string    `json:"url"`
+	Author         string    `json:"author"`
+	Body           string    `json:"body,omitempty"`
+	State          string    `json:"state"` // OPEN | MERGED | CLOSED
+	Draft          bool      `json:"draft"`
+	HeadRef        string    `json:"headRef"`
+	HeadSHA        string    `json:"headSha"`
+	BaseRef        string    `json:"baseRef"`
+	Additions      int       `json:"additions"`
+	Deletions      int       `json:"deletions"`
+	ChangedFiles   int       `json:"changedFiles"`
+	Mergeable      string    `json:"mergeable"` // MERGEABLE | CONFLICTING | UNKNOWN
+	ReviewDecision string    `json:"reviewDecision,omitempty"`
+	MergedBy       string    `json:"mergedBy,omitempty"`
+	Checks         Checks    `json:"checks"`
+	Files          []string  `json:"files"`
+	CreatedAt      time.Time `json:"createdAt"`
+	UpdatedAt      time.Time `json:"updatedAt"`
+}
+
+func (p PR) Ref() string { return Ref(p.Repo, p.Number) }
+
+// Lines son las líneas cambiadas: lo que mide el tamaño de un PR.
+func (p PR) Lines() int { return p.Additions + p.Deletions }
+
+// Checks resume los checks de CI del último commit. Los omitidos y neutros
+// no cuentan: un check que no corrió no verificó nada.
+type Checks struct {
+	Total   int      `json:"total"`
+	Passed  int      `json:"passed"`
+	Failed  []string `json:"failed,omitempty"`
+	Pending []string `json:"pending,omitempty"`
+}
+
+// State es none (sin CI), red, pending o green.
+func (c Checks) State() string {
+	switch {
+	case c.Total == 0:
+		return "none"
+	case len(c.Failed) > 0:
+		return "red"
+	case len(c.Pending) > 0:
+		return "pending"
+	default:
+		return "green"
+	}
+}
+
+const searchFields = "number,repository,title"
+
+// ReviewRequested devuelve los PRs abiertos que piden revisión al usuario de gh.
+func (c *Client) ReviewRequested(ctx context.Context) ([]Summary, error) {
+	out, err := c.run(ctx, nil, nil, "search", "prs", "--review-requested=@me", "--state=open",
+		"--json", searchFields, "--limit", "100")
+	if err != nil {
+		return nil, err
+	}
+	var raw []struct {
+		Number     int    `json:"number"`
+		Title      string `json:"title"`
+		Repository struct {
+			NameWithOwner string `json:"nameWithOwner"`
+		} `json:"repository"`
+	}
+	if err := json.Unmarshal(out, &raw); err != nil {
+		return nil, fmt.Errorf("leer la búsqueda de gh: %w", err)
+	}
+	prs := make([]Summary, len(raw))
+	for i, r := range raw {
+		prs[i] = Summary{Repo: r.Repository.NameWithOwner, Number: r.Number, Title: r.Title}
+	}
+	return prs, nil
+}
+
+const viewFields = "number,title,url,author,body,state,isDraft,headRefName,headRefOid,baseRefName," +
+	"additions,deletions,changedFiles,mergeable,reviewDecision,mergedBy,statusCheckRollup,createdAt,updatedAt"
+
+// PullRequest lee un PR completo, con la lista entera de archivos (gh pr
+// view la corta en 100 y la política necesita verlos todos).
+func (c *Client) PullRequest(ctx context.Context, repo string, number int) (PR, error) {
+	out, err := c.run(ctx, nil, nil, "pr", "view", strconv.Itoa(number), "-R", repo, "--json", viewFields)
+	if err != nil {
+		return PR{}, err
+	}
+	pr, err := parseView(out)
+	if err != nil {
+		return PR{}, fmt.Errorf("leer %s: %w", Ref(repo, number), err)
+	}
+	pr.Repo = repo
+	files, err := c.run(ctx, nil, nil, "api", "--paginate",
+		fmt.Sprintf("repos/%s/pulls/%d/files", repo, number), "--jq", ".[].filename")
+	if err != nil {
+		return PR{}, err
+	}
+	pr.Files = strings.Fields(string(files))
+	return pr, nil
+}
+
+func parseView(data []byte) (PR, error) {
+	var raw struct {
+		Number         int       `json:"number"`
+		Title          string    `json:"title"`
+		URL            string    `json:"url"`
+		Body           string    `json:"body"`
+		State          string    `json:"state"`
+		IsDraft        bool      `json:"isDraft"`
+		HeadRefName    string    `json:"headRefName"`
+		HeadRefOid     string    `json:"headRefOid"`
+		BaseRefName    string    `json:"baseRefName"`
+		Additions      int       `json:"additions"`
+		Deletions      int       `json:"deletions"`
+		ChangedFiles   int       `json:"changedFiles"`
+		Mergeable      string    `json:"mergeable"`
+		ReviewDecision string    `json:"reviewDecision"`
+		CreatedAt      time.Time `json:"createdAt"`
+		UpdatedAt      time.Time `json:"updatedAt"`
+		Author         struct {
+			Login string `json:"login"`
+		} `json:"author"`
+		MergedBy *struct {
+			Login string `json:"login"`
+		} `json:"mergedBy"`
+		Checks []rollupItem `json:"statusCheckRollup"`
+	}
+	if err := json.Unmarshal(data, &raw); err != nil {
+		return PR{}, err
+	}
+	pr := PR{
+		Number: raw.Number, Title: raw.Title, URL: raw.URL, Author: raw.Author.Login, Body: raw.Body,
+		State: raw.State, Draft: raw.IsDraft, HeadRef: raw.HeadRefName, HeadSHA: raw.HeadRefOid,
+		BaseRef: raw.BaseRefName, Additions: raw.Additions, Deletions: raw.Deletions,
+		ChangedFiles: raw.ChangedFiles, Mergeable: raw.Mergeable, ReviewDecision: raw.ReviewDecision,
+		Checks: summarize(raw.Checks), CreatedAt: raw.CreatedAt, UpdatedAt: raw.UpdatedAt,
+	}
+	if raw.MergedBy != nil {
+		pr.MergedBy = raw.MergedBy.Login
+	}
+	return pr, nil
+}
+
+// rollupItem es un CheckRun (name, status, conclusion) o un StatusContext
+// (context, state) de statusCheckRollup.
+type rollupItem struct {
+	Name       string `json:"name"`
+	Context    string `json:"context"`
+	Status     string `json:"status"`
+	Conclusion string `json:"conclusion"`
+	State      string `json:"state"`
+}
+
+var (
+	ignored = []string{"SKIPPED", "NEUTRAL"}
+	passed  = []string{"SUCCESS"}
+)
+
+func summarize(items []rollupItem) Checks {
+	var c Checks
+	for _, it := range items {
+		name := it.Name
+		if name == "" {
+			name = it.Context
+		}
+		// StatusContext: solo trae state.
+		result := it.State
+		if it.Status != "" { // CheckRun
+			if it.Status != "COMPLETED" {
+				c.Total++
+				c.Pending = append(c.Pending, name)
+				continue
+			}
+			result = it.Conclusion
+		}
+		switch {
+		case slices.Contains(ignored, result):
+			continue
+		case slices.Contains(passed, result):
+			c.Total++
+			c.Passed++
+		case result == "PENDING" || result == "EXPECTED" || result == "":
+			c.Total++
+			c.Pending = append(c.Pending, name)
+		default: // FAILURE, ERROR, CANCELLED, TIMED_OUT, ACTION_REQUIRED…
+			c.Total++
+			c.Failed = append(c.Failed, name)
+		}
+	}
+	return c
+}
+
+// Comment es un comentario sobre una línea del diff.
+type Comment struct {
+	Path string `json:"path"`
+	Line int    `json:"line"`
+	Side string `json:"side"`
+	Body string `json:"body"`
+}
+
+// Review es una revisión de GitHub. Event: REQUEST_CHANGES, COMMENT o APPROVE.
+type Review struct {
+	CommitID string    `json:"commit_id"`
+	Body     string    `json:"body"`
+	Event    string    `json:"event"`
+	Comments []Comment `json:"comments,omitempty"`
+}
+
+// ErrInlineRejected indica que GitHub no aceptó los comentarios por línea
+// (por ejemplo, una línea que no está en el diff) y la revisión se publicó
+// con todos los hallazgos en el cuerpo.
+var ErrInlineRejected = errors.New("GitHub rechazó los comentarios por línea")
+
+// PostReview publica una revisión. Si GitHub rechaza los comentarios por
+// línea, la publica sin ellos con fallback como cuerpo y devuelve
+// ErrInlineRejected junto con el resultado.
+func (c *Client) PostReview(ctx context.Context, repo string, number int, r Review, fallback string) error {
+	path := fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number)
+	body, err := json.Marshal(r)
+	if err != nil {
+		return err
+	}
+	_, err = c.run(ctx, body, c.writeEnv, "api", "--method", "POST", path, "--input", "-")
+	if err == nil || len(r.Comments) == 0 {
+		return err
+	}
+	r.Comments, r.Body = nil, fallback
+	if body, err = json.Marshal(r); err != nil {
+		return err
+	}
+	if _, err := c.run(ctx, body, c.writeEnv, "api", "--method", "POST", path, "--input", "-"); err != nil {
+		return err
+	}
+	return ErrInlineRejected
+}
+
+// Approve aprueba el PR con la cuenta del humano.
+func (c *Client) Approve(ctx context.Context, repo string, number int, body string) error {
+	_, err := c.run(ctx, nil, nil, "pr", "review", strconv.Itoa(number), "-R", repo, "--approve", "--body", body)
+	return err
+}
+
+// Merge hace squash and merge solo si la rama sigue en el commit revisado.
+func (c *Client) Merge(ctx context.Context, repo string, number int, headSHA, subject string) error {
+	_, err := c.run(ctx, nil, nil, "pr", "merge", strconv.Itoa(number), "-R", repo, "--squash",
+		"--match-head-commit", headSHA, "--subject", subject, "--body", "")
+	return err
+}

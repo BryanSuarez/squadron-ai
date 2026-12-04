@@ -9,12 +9,14 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"regexp"
 	"slices"
 
 	"go.yaml.in/yaml/v3"
 
 	"github.com/BryanSuarez/squadron-ai/internal/models"
 	"github.com/BryanSuarez/squadron-ai/internal/policy"
+	"github.com/BryanSuarez/squadron-ai/internal/usage"
 )
 
 type Config struct {
@@ -31,7 +33,49 @@ type Config struct {
 	// cuánta autonomía trabaja la squad en ese tipo.
 	TaskTypes map[string]TaskType `yaml:"task_types"`
 	Policy    policy.Policy       `yaml:"policy"`
+	Review    Review              `yaml:"review"`
+	// Pricing: precio de cada modelo en dólares por millón de tokens. Sin
+	// precio, el consumo de ese modelo no suma al tope de gasto y sq lo avisa.
+	Pricing map[string]usage.Price `yaml:"pricing"`
 }
+
+// Review configura la revisión de los PRs del equipo.
+type Review struct {
+	// Mode: calibration (por defecto) pide al humano aprobar cada revisión
+	// antes de publicarla en GitHub; publish la publica directo.
+	Mode string `yaml:"mode"`
+	// IssueKeys son los prefijos de equipo de Linear (AI, TOK…) para
+	// encontrar la tarea en la rama, el título o la descripción del PR.
+	// Vacío = cualquier referencia con forma ABC-123.
+	IssueKeys []string `yaml:"issue_keys"`
+	// AllowNoChecks permite mergear sin humano en repos sin checks de CI. Por
+	// defecto no: sin CI nadie verificó que el PR compile y pase las pruebas.
+	AllowNoChecks bool `yaml:"allow_no_checks"`
+	// BotTokenEnv es la variable de entorno con el token de una cuenta de
+	// servicio para publicar las revisiones. Vacío = la cuenta de gh del
+	// humano. La aprobación y el merge siempre van con la cuenta del humano.
+	BotTokenEnv string `yaml:"bot_token_env"`
+	// MaxComments es el tope de comentarios por línea en una revisión.
+	MaxComments int `yaml:"max_comments"`
+}
+
+const (
+	ReviewCalibration = "calibration"
+	ReviewPublish     = "publish"
+)
+
+// Calibrating indica si cada revisión pasa por el humano antes de publicarse.
+func (r Review) Calibrating() bool { return r.Mode != ReviewPublish }
+
+// CommentLimit devuelve el tope de comentarios por línea.
+func (r Review) CommentLimit() int {
+	if r.MaxComments > 0 {
+		return r.MaxComments
+	}
+	return 25
+}
+
+var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}$`)
 
 // TaskType es un tipo de entregable (informe, código, bug…).
 type TaskType struct {
@@ -140,7 +184,32 @@ func (c *Config) Validate() error {
 	if err := c.Policy.Validate(); err != nil {
 		errs = append(errs, err)
 	}
+	if m := c.Review.Mode; m != "" && m != ReviewCalibration && m != ReviewPublish {
+		errs = append(errs, fmt.Errorf("review.mode %q: se espera %q o %q", m, ReviewCalibration, ReviewPublish))
+	}
+	for _, k := range c.Review.IssueKeys {
+		if !issueKey.MatchString(k) {
+			errs = append(errs, fmt.Errorf("review.issue_keys: %q no es un prefijo de Linear (AI, TOK…)", k))
+		}
+	}
+	if c.Review.MaxComments < 0 {
+		errs = append(errs, errors.New("review.max_comments no puede ser negativo"))
+	}
+	for _, name := range slices.Sorted(maps.Keys(c.Pricing)) {
+		if err := c.Pricing[name].Validate(); err != nil {
+			errs = append(errs, fmt.Errorf("pricing.%s: %w", name, err))
+		}
+	}
 	return errors.Join(errs...)
+}
+
+// Cost calcula el costo de un consumo; ok = false si el modelo no tiene precio.
+func (c *Config) Cost(model string, input, cached, output int64) (cost float64, ok bool) {
+	p, ok := c.Pricing[model]
+	if !ok {
+		return 0, false
+	}
+	return p.Cost(input, cached, output), true
 }
 
 func (c *Config) offers(tool string) bool {

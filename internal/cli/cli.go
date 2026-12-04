@@ -15,6 +15,7 @@ import (
 
 	"github.com/BryanSuarez/squadron-ai/internal/config"
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
+	"github.com/BryanSuarez/squadron-ai/internal/github"
 	"github.com/BryanSuarez/squadron-ai/internal/models"
 	"github.com/BryanSuarez/squadron-ai/internal/policy"
 	"github.com/BryanSuarez/squadron-ai/internal/store"
@@ -36,7 +37,7 @@ Uso:
   sq task show -id N
   sq task classify -id N -type TIPO -note POR_QUE   tipo de entregable (report, code, bug…)
   sq task move -id N -to ESTADO [-note TEXTO]       respeta las compuertas
-  sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | merge | deploy
+  sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | publish | merge | deploy
   sq gate approve|reject -task N -gate G -quote "palabras del humano"
   sq gate status -task N
   sq usage scan [-since 48h]                 lee el consumo de Claude y Codex
@@ -48,7 +49,16 @@ Uso:
   sq delegate -role R -catalog F [-task N] [-avoid P] [-context F|-]
                                              encargo listo para delegate_task
   sq result check -role R [-input F|-]       valida la respuesta de un agente
-  sq skills install [-claude-dir D] [-codex-dir D] [-force]
+  sq skills install [-claude-dir D] [-codex-dir D] [-only NOMBRE] [-force]
+
+Revisión de los PRs del equipo:
+  sq pr sync                                 trae los PRs que piden tu revisión y arma la cola
+  sq pr show -task N [-refresh]              foto del PR, ronda y próximo paso
+  sq pr verdict -task N -provider P -model M [-input F|-]
+                                             registra el veredicto de un revisor
+  sq pr post -task N [-message F] [-dry-run] publica los cambios pedidos (o un comentario)
+  sq pr merge -task N [-dry-run]             aprueba y hace squash and merge si las reglas lo permiten
+  sq pr metrics [-since 720h]                cuánto te libera la squad
 
 Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
 `
@@ -58,7 +68,12 @@ var errUsage = errors.New("uso inválido")
 // Run ejecuta sq y devuelve el código de salida. Recibe los flujos como
 // parámetros para poder probarlo sin tocar la terminal real.
 func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer) int {
-	a := app{stdin: stdin, stdout: stdout}
+	return runWith(ctx, args, stdin, stdout, stderr, github.CLI)
+}
+
+// runWith recibe además cómo llamar a gh, para probar sin GitHub.
+func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, gh github.Runner) int {
+	a := app{stdin: stdin, stdout: stdout, gh: gh}
 	err := a.dispatch(ctx, args)
 	switch {
 	case err == nil:
@@ -80,6 +95,7 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 type app struct {
 	stdin  io.Reader
 	stdout io.Writer
+	gh     github.Runner
 }
 
 func (a app) dispatch(ctx context.Context, args []string) error {
@@ -137,6 +153,18 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.resultCheck(rest)
 	case "skills install":
 		return a.skillsInstall(rest)
+	case "pr sync":
+		return a.prSync(ctx, rest)
+	case "pr show":
+		return a.prShow(ctx, rest)
+	case "pr verdict":
+		return a.prVerdict(ctx, rest)
+	case "pr post":
+		return a.prPost(ctx, rest)
+	case "pr merge":
+		return a.prMerge(ctx, rest)
+	case "pr metrics":
+		return a.prMetrics(ctx, rest)
 	}
 	return fmt.Errorf("%w: comando %q desconocido", errUsage, cmd)
 }
@@ -296,7 +324,11 @@ func (a app) policyCheck(ctx context.Context, args []string) error {
 			return err
 		}
 		defer s.Close()
-		if change.CostUSD, err = s.TaskCost(ctx, *taskID); err != nil {
+		t, err := s.Task(ctx, *taskID)
+		if err != nil {
+			return err
+		}
+		if change.CostUSD, _, err = spend(ctx, c, s, t); err != nil {
 			return err
 		}
 	}
@@ -356,12 +388,17 @@ func (a app) taskList(ctx context.Context, args []string) error {
 
 func (a app) taskShow(ctx context.Context, args []string) error {
 	fs := flags("task show")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml (para valorizar el consumo)")
 	dbPath := fs.String("db", "", "ruta de la base")
 	id := fs.Int64("id", 0, "id de la tarea")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
 	if err := required(fs, "id"); err != nil {
+		return err
+	}
+	c, err := optionalConfig(*cfgPath)
+	if err != nil {
 		return err
 	}
 	s, err := openStore(ctx, *dbPath)
@@ -377,7 +414,7 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cost, err := s.TaskCost(ctx, *id)
+	cost, unpriced, err := spend(ctx, c, s, t)
 	if err != nil {
 		return err
 	}
@@ -389,7 +426,21 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": cost})
+	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": cost,
+		"unpricedModels": unpriced})
+}
+
+// optionalConfig carga la configuración si existe. Los comandos que solo
+// leen la base funcionan sin ella (sin precios, el costo es solo el declarado).
+func optionalConfig(path string) (*config.Config, error) {
+	if path != "" {
+		return config.Load(path)
+	}
+	found, err := config.Find()
+	if err != nil {
+		return &config.Config{}, nil
+	}
+	return config.Load(found)
 }
 
 func (a app) taskMove(ctx context.Context, args []string) error {

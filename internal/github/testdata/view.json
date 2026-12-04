@@ -1,0 +1,26 @@
+{
+  "number": 42,
+  "title": "feat(hunting): ranking de candidatos (AI-640)",
+  "url": "https://github.com/acme/app/pull/42",
+  "author": {"login": "dev1"},
+  "body": "## 🎯 Qué resuelve\nhttps://linear.app/acme/issue/AI-640/ranking",
+  "state": "OPEN",
+  "isDraft": false,
+  "headRefName": "feature/ai-640-ranking",
+  "headRefOid": "c2ecdc49da10ab3f9088af726ce1a94b121e10cc",
+  "baseRefName": "main",
+  "additions": 120,
+  "deletions": 30,
+  "changedFiles": 4,
+  "mergeable": "MERGEABLE",
+  "reviewDecision": "REVIEW_REQUIRED",
+  "mergedBy": null,
+  "createdAt": "2026-12-01T10:00:00Z",
+  "updatedAt": "2026-12-02T10:00:00Z",
+  "statusCheckRollup": [
+    {"__typename": "CheckRun", "name": "Analyze", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    {"__typename": "CheckRun", "name": "deploy_preview", "status": "COMPLETED", "conclusion": "SUCCESS"},
+    {"__typename": "CheckRun", "name": "Proof", "status": "COMPLETED", "conclusion": "SKIPPED"},
+    {"__typename": "StatusContext", "context": "ci/legacy", "state": "SUCCESS"}
+  ]
+}
