@@ -28,7 +28,10 @@ var schemaV2 string
 //go:embed schema_v3.sql
 var schemaV3 string
 
-var migrations = []string{schemaV1, schemaV2, schemaV3}
+//go:embed schema_v4.sql
+var schemaV4 string
+
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4}
 
 var ErrNotFound = errors.New("no existe")
 

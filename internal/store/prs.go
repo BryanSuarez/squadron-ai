@@ -121,7 +121,10 @@ func (s *Store) Verdicts(ctx context.Context, taskID int64) ([]review.Verdict, e
 const (
 	ActionPosted    = "posted"    // revisión con cambios pedidos
 	ActionCommented = "commented" // comentario libre aprobado por el humano
-	ActionMerged    = "merged"
+	// ActionMergeRequested se guarda antes de llamar a GitHub: si un sync ve
+	// el PR mergeado antes de que termine sq pr merge, sabe que fue la squad.
+	ActionMergeRequested = "merge_requested"
+	ActionMerged         = "merged"
 )
 
 type PRAction struct {
@@ -129,14 +132,15 @@ type PRAction struct {
 	Round     int       `json:"round"`
 	Action    string    `json:"action"`
 	Human     bool      `json:"human"`
+	HeadSHA   string    `json:"headSha,omitempty"`
 	Detail    string    `json:"detail,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
 }
 
 func (s *Store) AddPRAction(ctx context.Context, a PRAction) error {
 	_, err := s.db.ExecContext(ctx,
-		`INSERT INTO pr_actions (task_id, round, action, human, detail, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		a.TaskID, a.Round, a.Action, a.Human, a.Detail, s.now().UnixMilli())
+		`INSERT INTO pr_actions (task_id, round, action, human, head_sha, detail, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+		a.TaskID, a.Round, a.Action, a.Human, a.HeadSHA, a.Detail, s.now().UnixMilli())
 	return err
 }
 
@@ -144,7 +148,7 @@ func (s *Store) AddPRAction(ctx context.Context, a PRAction) error {
 // en orden.
 func (s *Store) PRActions(ctx context.Context, taskID int64) ([]PRAction, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT task_id, round, action, human, detail, created_at FROM pr_actions
+		`SELECT task_id, round, action, human, head_sha, detail, created_at FROM pr_actions
 		 WHERE ? = 0 OR task_id = ? ORDER BY id`, taskID, taskID)
 	if err != nil {
 		return nil, err
@@ -154,7 +158,7 @@ func (s *Store) PRActions(ctx context.Context, taskID int64) ([]PRAction, error)
 	for rows.Next() {
 		var a PRAction
 		var at int64
-		if err := rows.Scan(&a.TaskID, &a.Round, &a.Action, &a.Human, &a.Detail, &at); err != nil {
+		if err := rows.Scan(&a.TaskID, &a.Round, &a.Action, &a.Human, &a.HeadSHA, &a.Detail, &at); err != nil {
 			return nil, err
 		}
 		a.CreatedAt = time.UnixMilli(at)
@@ -163,42 +167,113 @@ func (s *Store) PRActions(ctx context.Context, taskID int64) ([]PRAction, error)
 	return out, rows.Err()
 }
 
-// PostedRound es la última ronda en la que la squad ya le habló al autor
-// (cambios pedidos o un comentario aprobado por el humano): hasta que suba
-// commits nuevos, le toca a él.
-func (s *Store) PostedRound(ctx context.Context, taskID int64) (int, error) {
-	var round int
+// SpokeOn indica si la squad ya le habló al autor (cambios pedidos o un
+// comentario aprobado) sobre ese commit: hasta que suba otro, le toca a él.
+func (s *Store) SpokeOn(ctx context.Context, taskID int64, headSHA string) (bool, error) {
+	var n int
 	err := s.db.QueryRowContext(ctx,
-		`SELECT COALESCE(MAX(round), 0) FROM pr_actions WHERE task_id = ? AND action IN (?, ?)`,
-		taskID, ActionPosted, ActionCommented).Scan(&round)
-	return round, err
+		`SELECT count(*) FROM pr_actions WHERE task_id = ? AND head_sha = ? AND action IN (?, ?)`,
+		taskID, headSHA, ActionPosted, ActionCommented).Scan(&n)
+	return n > 0, err
+}
+
+// HasAction indica si la tarea tiene una acción de ese tipo.
+func (s *Store) HasAction(ctx context.Context, taskID int64, action string) (bool, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM pr_actions WHERE task_id = ? AND action = ?`, taskID, action).Scan(&n)
+	return n > 0, err
 }
 
 // GateDecision es la decisión vigente de una compuerta, con la propuesta
 // que el humano vio al decidir.
 type GateDecision struct {
-	Status   string    // "" si nunca se propuso, pending, approved o rejected
-	Proposal string    // propuesta pendiente más reciente antes de la decisión
-	At       time.Time // momento de la última entrada
+	Status     string    // "" si nunca se propuso, pending, approved o rejected
+	Proposal   string    // texto de la propuesta pendiente o de la decidida
+	ProposalID int64     // id de esa propuesta
+	At         time.Time // momento de la última entrada
 }
 
-// LatestGate devuelve la decisión vigente de una compuerta.
+// LatestGate devuelve la decisión vigente de una compuerta. Si ya se
+// decidió, Proposal es exactamente la propuesta sobre la que se decidió.
 func (s *Store) LatestGate(ctx context.Context, taskID int64, g gate.Gate) (GateDecision, error) {
 	entries, err := s.Gates(ctx, taskID)
 	if err != nil {
 		return GateDecision{}, err
 	}
+	byID := map[int64]GateEntry{}
 	var d GateDecision
 	for _, e := range entries {
 		if e.Gate != g {
 			continue
 		}
+		byID[e.ID] = e
 		d.Status, d.At = e.Status, e.CreatedAt
-		if e.Status == "pending" {
-			d.Proposal = e.Proposal
+		switch {
+		case e.Status == "pending":
+			d.Proposal, d.ProposalID = e.Proposal, e.ID
+		case e.ProposalID != 0:
+			d.Proposal, d.ProposalID = byID[e.ProposalID].Proposal, e.ProposalID
 		}
 	}
 	return d, nil
+}
+
+// Assignment es un encargo de revisión: quién revisa y qué commit.
+type Assignment struct {
+	ID        int64     `json:"id"`
+	TaskID    int64     `json:"taskId"`
+	Provider  string    `json:"provider"`
+	Model     string    `json:"model"`
+	HeadSHA   string    `json:"headSha"`
+	Used      bool      `json:"used"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// AddAssignment registra un encargo de revisión al delegarlo.
+func (s *Store) AddAssignment(ctx context.Context, a Assignment) (Assignment, error) {
+	a.CreatedAt = time.UnixMilli(s.now().UnixMilli())
+	res, err := s.db.ExecContext(ctx,
+		`INSERT INTO review_assignments (task_id, provider, model, head_sha, created_at) VALUES (?, ?, ?, ?, ?)`,
+		a.TaskID, a.Provider, a.Model, a.HeadSHA, a.CreatedAt.UnixMilli())
+	if err != nil {
+		return a, err
+	}
+	a.ID, err = res.LastInsertId()
+	return a, err
+}
+
+// Assignment devuelve un encargo de revisión.
+func (s *Store) Assignment(ctx context.Context, id int64) (Assignment, error) {
+	var a Assignment
+	var used, at int64
+	err := s.db.QueryRowContext(ctx,
+		`SELECT id, task_id, provider, model, head_sha, used_at, created_at FROM review_assignments WHERE id = ?`, id).
+		Scan(&a.ID, &a.TaskID, &a.Provider, &a.Model, &a.HeadSHA, &used, &at)
+	if errors.Is(err, sql.ErrNoRows) {
+		return a, fmt.Errorf("encargo de revisión %d: %w", id, ErrNotFound)
+	}
+	a.Used, a.CreatedAt = used != 0, time.UnixMilli(at)
+	return a, err
+}
+
+// UseAssignment marca el encargo como respondido. Solo una vez: un encargo
+// no puede aportar dos veredictos.
+func (s *Store) UseAssignment(ctx context.Context, id int64) (Assignment, error) {
+	a, err := s.Assignment(ctx, id)
+	if err != nil {
+		return a, err
+	}
+	res, err := s.db.ExecContext(ctx,
+		`UPDATE review_assignments SET used_at = ? WHERE id = ? AND used_at = 0`, s.now().UnixMilli(), id)
+	if err != nil {
+		return a, err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return a, fmt.Errorf("el encargo de revisión %d ya tiene veredicto: delega uno nuevo", id)
+	}
+	a.Used = true
+	return a, nil
 }
 
 // PRTasksSince devuelve las revisiones de PR creadas desde since.

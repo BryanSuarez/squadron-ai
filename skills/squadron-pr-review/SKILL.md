@@ -30,24 +30,25 @@ Los PRs con el mismo `group` son una misma feature repartida en varios repos: re
 
 1. `sq pr show -task N > pr.json`: trae el commit (`pr.headSha`), la tarea de Linear (`linkedIssue`), los archivos y la ronda. En la ronda 2 o posterior, `round.verdicts` vacío y `actions` muestran qué se pidió antes: el revisor debe verificar que se corrigió.
 2. Si hay `linkedIssue`, pide a `linear-ops` la tarea y sus criterios de aceptación, y súmalos al contexto.
-3. Primer revisor: `sq delegate -role team-pr-reviewer -task N -catalog $CATALOG -context pr.json` y pásalo a `delegate_task` en modo async.
-4. Segundo revisor: igual, con `-avoid <proveedor del primero>`. Pueden correr en paralelo.
-5. Registra cada respuesta tal cual: `sq pr verdict -task N -provider <proveedor> -model <modelo> < respuesta.md`. Si `valid: false`, devuélvesela al revisor con los errores; si `recorded: false` (el revisor quedó bloqueado), resuelve el bloqueo o escala.
+3. Primer revisor: `sq delegate -role team-pr-reviewer -task N -catalog $CATALOG -context pr.json`. La salida trae `assignment`: el encargo que fija proveedor, modelo y commit. Pasa `delegate` a `delegate_task` en modo async y anota `assignment.id`.
+4. Segundo revisor: igual, con `-avoid <assignment.provider del primero>`. Pueden correr en paralelo.
+5. Registra cada respuesta tal cual contra su encargo: `sq pr verdict -assignment <id> < respuesta.md`. sq toma el proveedor y el commit del encargo; si el autor empujó mientras se revisaba, lo rechaza y hay que delegar de nuevo. Si `valid: false`, devuélvesela al revisor con los errores; si `recorded: false` (el revisor quedó bloqueado), resuelve el bloqueo o escala.
 6. La salida trae el nuevo `assessment.next`: sigue con ese paso.
 
 ## 3. Pedir cambios (`next: post`)
 
 `sq pr post -task N`. Arma una sola revisión con los hallazgos de los dos revisores, agrupados por línea.
 
-- Si responde `needs: publish` (modo calibración o revisores en desacuerdo), muéstrale al humano `proposal` (también queda en `draftPath`) y espera su respuesta. Registra sus palabras con `sq gate approve|reject -task N -gate publish -quote "<sus palabras>"` y vuelve a correr `sq pr post`. Solo se publica el texto exacto que aprobó.
+- Si responde `needs: publish` (modo calibración o revisores en desacuerdo), muéstrale al humano `proposal` (también queda en `draftPath`) y espera su respuesta. Registra sus palabras con `sq gate approve|reject -task N -gate publish -proposal <proposalId> -quote "<sus palabras>"` y vuelve a correr `sq pr post`. Se publica exactamente el texto que aprobó; si la propuesta cambió mientras decidía, sq rechaza la decisión y hay que mostrarle la nueva.
 - Si rechaza: pregúntale qué cambiar y pide a los revisores que lo ajusten (nuevo `sq pr verdict`).
 
 ## 4. Mergear (`next: merge`)
 
 `sq pr merge -task N` aprueba con la cuenta del humano y hace squash and merge sobre el commit revisado.
 
-- Si responde `needs: merge`, muéstrale `proposal` al humano, registra su respuesta con `sq gate approve|reject -task N -gate merge -quote "<sus palabras>"` y vuelve a correrlo.
+- Si responde `needs: merge`, muéstrale `proposal` al humano, registra su respuesta con `sq gate approve|reject -task N -gate merge -proposal <proposalId> -quote "<sus palabras>"` y vuelve a correrlo. La aprobación vale solo para ese commit y esos veredictos.
 - Si responde `blockers`, no hay merge posible: repórtalos.
+- Si responde `queued: true`, GitHub lo dejó en la merge queue: `sq pr sync` cerrará la tarea cuando se confirme.
 - Después, `linear-ops` comenta en la tarea enlazada que el PR quedó mergeado.
 
 ## 5. Consultar al humano (`next: ask_human`)

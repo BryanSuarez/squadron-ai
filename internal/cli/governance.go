@@ -77,11 +77,12 @@ func (a app) gatePropose(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	if err := s.ProposeGate(ctx, *id, gt, string(proposal)); err != nil {
+	pid, err := s.ProposeGate(ctx, *id, gt, string(proposal))
+	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"task": *id, "gate": gt, "status": "pending",
-		"next": "muestra la propuesta al humano y registra su respuesta con sq gate approve o sq gate reject"})
+	return a.print(map[string]any{"task": *id, "gate": gt, "status": "pending", "proposalId": pid,
+		"next": fmt.Sprintf("muestra la propuesta al humano y registra su respuesta con sq gate approve|reject -proposal %d", pid)})
 }
 
 func (a app) gateDecide(ctx context.Context, args []string, approved bool) error {
@@ -95,6 +96,7 @@ func (a app) gateDecide(ctx context.Context, args []string, approved bool) error
 	id := fs.Int64("task", 0, "id de la tarea")
 	g := fs.String("gate", "", "compuerta")
 	quote := fs.String("quote", "", "palabras exactas del humano")
+	proposal := fs.Int64("proposal", 0, "id de la propuesta que vio el humano; si ya no es la vigente, no se registra")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -110,7 +112,7 @@ func (a app) gateDecide(ctx context.Context, args []string, approved bool) error
 		return err
 	}
 	defer s.Close()
-	if err := s.DecideGate(ctx, *id, gt, approved, *quote); err != nil {
+	if err := s.DecideGate(ctx, *id, gt, approved, *quote, *proposal); err != nil {
 		return err
 	}
 	st, err := s.GateStatus(ctx, *id)

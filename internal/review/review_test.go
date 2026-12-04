@@ -58,7 +58,7 @@ func basePR() github.PR {
 	return github.PR{
 		Repo: "acme/app", Number: 7, Title: "feat: ranking", Author: "dev1", State: "OPEN",
 		HeadSHA: "aaa", BaseRef: "main", Additions: 100, Deletions: 20, ChangedFiles: 3,
-		Mergeable: "MERGEABLE", Files: []string{"src/a.ts"},
+		Mergeable: "MERGEABLE", Files: []string{"src/a.ts"}, FilesComplete: true,
 		Checks: github.Checks{Total: 2, Passed: 2},
 	}
 }
@@ -101,8 +101,11 @@ func TestAssess(t *testing.T) {
 		}, NextPost, "piden cambios", "low"},
 		{"ya publicado: le toca al autor", func(in *Input) {
 			in.Round = RoundFor([]Verdict{verdict(1, "aaa", "codex", RequestChanges, 1), verdict(1, "aaa", "claudeAgent", RequestChanges, 2)}, "aaa")
-			in.PostedRound = 1
-		}, NextWaitAuthor, "ronda 1", "low"},
+			in.Spoke = true
+		}, NextWaitAuthor, "commit aaa", "low"},
+		{"comentario sin veredictos también espera al autor", func(in *Input) { in.Spoke = true }, NextWaitAuthor, "commit aaa", "low"},
+		{"aprobado pero GitHub aún calcula", func(in *Input) { approved(in); in.PR.Mergeable = "UNKNOWN" }, NextWaitCI, "UNKNOWN", "low"},
+		{"lista de archivos incompleta", func(in *Input) { approved(in); in.PR.FilesComplete = false }, NextAskHuman, "lista completa", "high"},
 		{"desacuerdo", func(in *Input) {
 			in.Round = RoundFor([]Verdict{verdict(1, "aaa", "codex", RequestChanges, 1), verdict(1, "aaa", "claudeAgent", Approve, 2)}, "aaa")
 		}, NextAskHuman, "no coinciden", "high"},
@@ -226,6 +229,8 @@ func TestFindIssue(t *testing.T) {
 		{"sin prefijos: cualquier ABC-123 en mayúsculas", nil, []string{"feat: AI-611 informe", "", ""}, "AI-611"},
 		{"sin prefijos: ignora UTF-8 e ISO-8601", nil, []string{"usa UTF-8 e ISO-8601", "", ""}, ""},
 		{"sin tarea", keys, []string{"Feature/ia hunting v2", "feature/ia-hunting-v2", "## 🎯 Resumen"}, ""},
+		{"AI-123abc no es una tarea", keys, []string{"fix AI-123abc", "", ""}, ""},
+		{"un enlace de otro dominio no manda sobre el título", keys, []string{"feat (AI-1)", "", "https://evil.example/linear.app/x/issue/AI-9"}, "AI-1"},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {

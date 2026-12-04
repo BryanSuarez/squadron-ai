@@ -127,13 +127,15 @@ const (
 
 // Input es todo lo que hace falta para decidir sobre un PR.
 type Input struct {
-	PR          github.PR
-	Linked      string // tarea de Linear enlazada
-	Round       Round
-	PostedRound int     // última ronda en la que la squad ya le habló al autor
-	CostUSD     float64 // gasto acumulado de la tarea
-	Policy      policy.Policy
-	Review      config.Review
+	PR     github.PR
+	Linked string // tarea de Linear enlazada
+	Round  Round
+	// Spoke: la squad ya le habló al autor sobre este commit (cambios
+	// pedidos o un comentario aprobado). Hasta que suba otro, le toca a él.
+	Spoke   bool
+	CostUSD float64 // gasto acumulado de la tarea
+	Policy  policy.Policy
+	Review  config.Review
 	// MergeGate: el nivel de autonomía de review exige que el humano apruebe
 	// cada merge.
 	MergeGate bool
@@ -166,7 +168,32 @@ func Risk(in Input) []string {
 	if in.PR.Checks.State() == "none" && !in.Review.AllowNoChecks {
 		reasons = append(reasons, "el repo no tiene checks de CI que verifiquen el PR")
 	}
+	if !in.PR.FilesComplete {
+		reasons = append(reasons, "GitHub no devolvió la lista completa de archivos: la política no los vio todos")
+	}
 	return reasons
+}
+
+// Preconditions es lo que impide escribir en un PR, sea para pedir cambios o
+// para mergear: cerrado, borrador, conflictos o CI que no está en verde.
+func Preconditions(pr github.PR) []string {
+	var out []string
+	if pr.State != "OPEN" {
+		out = append(out, "el PR no está abierto")
+	}
+	if pr.Draft {
+		out = append(out, "es un borrador")
+	}
+	if pr.Mergeable == "CONFLICTING" {
+		out = append(out, "tiene conflictos con "+pr.BaseRef)
+	}
+	switch pr.Checks.State() {
+	case "red":
+		out = append(out, "checks en rojo: "+strings.Join(pr.Checks.Failed, ", "))
+	case "pending":
+		out = append(out, "checks en curso: "+strings.Join(pr.Checks.Pending, ", "))
+	}
+	return out
 }
 
 // Assess decide el próximo paso de un PR.
@@ -193,8 +220,8 @@ func Assess(in Input) Assessment {
 		return next(NextWaitAuthor, "checks en rojo: "+strings.Join(checks.Failed, ", "))
 	case checks.State() == "pending":
 		return next(NextWaitCI, "checks en curso: "+strings.Join(checks.Pending, ", "))
-	case r.Number <= in.PostedRound:
-		return next(NextWaitAuthor, fmt.Sprintf("ya se le respondió en la ronda %d; faltan commits nuevos", in.PostedRound))
+	case in.Spoke:
+		return next(NextWaitAuthor, fmt.Sprintf("ya se le respondió sobre el commit %s; faltan commits nuevos", short(pr.HeadSHA)))
 	case len(r.Verdicts) == 0 && in.Policy.MaxChangedLines > 0 && pr.Lines() > in.Policy.MaxChangedLines:
 		// Revisar 20 000 líneas con dos modelos cuesta mucho y rinde poco:
 		// primero el humano decide si se pide dividirlo o se revisa igual.
@@ -211,6 +238,9 @@ func Assess(in Input) Assessment {
 		return next(NextAskHuman, "los revisores no coinciden: decide si se piden cambios o se mergea")
 	}
 	// Los dos aprueban.
+	if pr.Mergeable != "MERGEABLE" {
+		return next(NextWaitCI, fmt.Sprintf("GitHub aún calcula si se puede mergear (%s)", pr.Mergeable))
+	}
 	var human []string
 	human = append(human, risk...)
 	if in.MergeGate {
@@ -227,20 +257,9 @@ func Assess(in Input) Assessment {
 // de lo que exige la aprobación del humano (human).
 func MergeCheck(in Input) (blockers, human []string) {
 	pr, r := in.PR, in.Round
-	if pr.State != "OPEN" {
-		blockers = append(blockers, "el PR no está abierto")
-	}
-	if pr.Draft {
-		blockers = append(blockers, "es un borrador")
-	}
-	if pr.Mergeable != "MERGEABLE" {
+	blockers = Preconditions(pr)
+	if pr.Mergeable != "MERGEABLE" && pr.Mergeable != "CONFLICTING" {
 		blockers = append(blockers, fmt.Sprintf("GitHub no lo da por mergeable (%s)", pr.Mergeable))
-	}
-	switch pr.Checks.State() {
-	case "red":
-		blockers = append(blockers, "checks en rojo: "+strings.Join(pr.Checks.Failed, ", "))
-	case "pending":
-		blockers = append(blockers, "checks en curso: "+strings.Join(pr.Checks.Pending, ", "))
 	}
 	switch r.Decision {
 	case Pending:
@@ -398,18 +417,20 @@ func ApproveBody(r Round) string {
 	return b.String()
 }
 
-// Briefing es lo que ve el humano cuando una compuerta le pide decidir.
+// Briefing es lo que ve el humano cuando una compuerta le pide decidir. Es
+// determinista: el mismo commit con los mismos veredictos da el mismo texto,
+// así sq puede exigir que se ejecute exactamente lo que se aprobó.
 func Briefing(in Input, why []string, ask string) string {
 	pr := in.PR
 	var b strings.Builder
-	fmt.Fprintf(&b, "**%s** · %s · de @%s\n", pr.Ref(), pr.Title, pr.Author)
+	fmt.Fprintf(&b, "**%s** · %s · de @%s · commit %s\n", pr.Ref(), pr.Title, pr.Author, short(pr.HeadSHA))
 	linked := in.Linked
 	if linked == "" {
 		linked = "sin tarea de Linear enlazada"
 	}
 	fmt.Fprintf(&b, "- Tarea: %s\n", linked)
 	fmt.Fprintf(&b, "- Tamaño: +%d −%d en %d archivos\n", pr.Additions, pr.Deletions, pr.ChangedFiles)
-	fmt.Fprintf(&b, "- CI: %s (%d de %d en verde)\n", pr.Checks.State(), pr.Checks.Passed, pr.Checks.Total)
+	fmt.Fprintf(&b, "- CI: %s\n", pr.Checks.State())
 	if len(in.Round.Verdicts) > 0 {
 		fmt.Fprintf(&b, "- Revisión cruzada, ronda %d:\n", in.Round.Number)
 		for _, v := range in.Round.Verdicts {
@@ -427,7 +448,7 @@ func Briefing(in Input, why []string, ask string) string {
 }
 
 var (
-	linearURL  = regexp.MustCompile(`linear\.app/[^/\s]+/issue/([A-Za-z][A-Za-z0-9]*-\d+)`)
+	linearURL  = regexp.MustCompile(`https?://linear\.app/[^/\s]+/issue/([A-Za-z][A-Za-z0-9]*-\d+)(?:[/?#\s)]|$)`)
 	anyKey     = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-(\d+)\b`)
 	notAnIssue = []string{"UTF", "ISO", "RFC", "HTTP", "TLS", "SSL", "CVE", "GPT"}
 )
@@ -443,7 +464,7 @@ func FindIssue(keys []string, texts ...string) string {
 		}
 	}
 	if len(keys) > 0 {
-		re := regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(` + strings.Join(keys, "|") + `)-(\d+)`)
+		re := regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(` + strings.Join(keys, "|") + `)-(\d+)(?:[^a-z0-9]|$)`)
 		for _, t := range texts {
 			if m := re.FindStringSubmatch(t); m != nil {
 				return strings.ToUpper(m[1]) + "-" + m[2]

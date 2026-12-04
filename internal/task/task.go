@@ -46,7 +46,8 @@ const (
 
 // transitions es la única fuente de verdad del flujo. Desde awaiting_human
 // el humano puede reencauzar la tarea a cualquier etapa activa. Cualquier
-// estado activo puede pasar a closed: el PR se cerró en GitHub.
+// estado activo puede pasar a closed (el PR se cerró en GitHub) y volver a
+// queued si se reabre.
 var transitions = map[State][]State{
 	Queued:           {Analyzing, Reviewing, AwaitingHuman, Failed, Closed},
 	Analyzing:        {Planning, AwaitingHuman, Failed, Closed},
@@ -58,6 +59,8 @@ var transitions = map[State][]State{
 	ChangesRequested: {Reviewing, AwaitingHuman, Failed, Closed},
 	PROpen:           {Reviewing, Deploying, Done, AwaitingHuman, Failed, Closed},
 	Deploying:        {Done, AwaitingHuman, Failed, Closed},
+	// Un PR cerrado puede reabrirse en GitHub.
+	Closed: {Queued},
 }
 
 // ParseState acepta solo estados conocidos.

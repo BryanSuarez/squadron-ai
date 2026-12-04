@@ -14,8 +14,10 @@ import (
 // fakeGH simula a gh con un PR que el autor puede ir cambiando.
 type fakeGH struct {
 	state, sha, checks string
+	queue              bool // la merge queue deja el PR abierto tras gh pr merge
 	calls              []string
 	posted             []string // cuerpo JSON de cada revisión publicada
+	approvals          []string
 }
 
 func newFakeGH() *fakeGH {
@@ -35,12 +37,18 @@ func (f *fakeGH) run(_ context.Context, stdin []byte, _ []string, args ...string
 			"mergedBy":null,"createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-02T10:00:00Z",
 			"statusCheckRollup":[%s]}`, f.state, f.sha, f.checks)), nil
 	case strings.HasPrefix(joined, "api --paginate"):
-		return []byte("src/ranking.ts\nsrc/ranking.test.ts\n"), nil
+		return []byte("f\tsrc/ranking.ts\nf\tsrc/ranking.test.ts\n"), nil
 	case strings.HasPrefix(joined, "api --method POST"):
-		f.posted = append(f.posted, string(stdin))
+		if strings.Contains(string(stdin), `"event":"APPROVE"`) {
+			f.approvals = append(f.approvals, string(stdin))
+		} else {
+			f.posted = append(f.posted, string(stdin))
+		}
 		return []byte(`{}`), nil
+	case strings.HasPrefix(joined, "pr merge") && !f.queue:
+		f.state = "MERGED"
 	}
-	return []byte(""), nil // pr review --approve, pr merge
+	return []byte(""), nil
 }
 
 func (f *fakeGH) called(prefix string) bool {
@@ -89,6 +97,32 @@ func (e prEnv) next() string {
 	return q[0].(map[string]any)["next"].(string)
 }
 
+const catalog = "../models/testdata/capabilities.json"
+
+// delegate pide un encargo de revisión y devuelve su id y proveedor.
+func (e prEnv) delegate(avoid string) (int, string) {
+	e.t.Helper()
+	args := []string{"delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", catalog, "-brief-dir", filepath.Join(filepath.Dir(e.db), "briefs")}
+	if avoid != "" {
+		args = append(args, "-avoid", avoid)
+	}
+	out := e.ok("", args...)
+	asg, ok := out["assignment"].(map[string]any)
+	if !ok {
+		e.t.Fatalf("delegate sin encargo: %v", out)
+	}
+	return int(asg["id"].(float64)), asg["provider"].(string)
+}
+
+// review delega a los dos proveedores y registra sus veredictos.
+func (e prEnv) review(first, second string) {
+	e.t.Helper()
+	a1, p1 := e.delegate("")
+	a2, _ := e.delegate(p1)
+	e.ok(first, "pr", "verdict", "-assignment", fmt.Sprint(a1))
+	e.ok(second, "pr", "verdict", "-assignment", fmt.Sprint(a2))
+}
+
 func reviewerSays(verdict string, findings string) string {
 	return fmt.Sprintf("Revisé el diff.\n\n```json\n{\"status\":\"ok\",\"summary\":\"%s\",\"verdict\":%q,\"findings\":[%s]}\n```\n",
 		verdict, verdict, findings)
@@ -104,13 +138,23 @@ func TestPRReviewEndToEnd(t *testing.T) {
 		t.Fatalf("sync = %v", sync)
 	}
 
-	// 2. Revisión cruzada: con un solo proveedor no alcanza.
+	// 2. Revisión cruzada: con un solo proveedor no alcanza, y el proveedor
+	// sale del encargo que creó sq, no de quien registra el veredicto.
 	blocker := `{"severity":"blocker","file":"src/ranking.ts","line":12,"message":"Divide por cero si no hay candidatos."}`
-	v := e.ok(reviewerSays("request_changes", blocker), "pr", "verdict", "-task", "1", "-provider", "codex", "-model", "gpt-6.2-sol")
+	a1, p1 := e.delegate("")
+	a2, p2 := e.delegate(p1)
+	if p1 == p2 {
+		t.Fatalf("los dos encargos cayeron en %s", p1)
+	}
+	v := e.ok(reviewerSays("request_changes", blocker), "pr", "verdict", "-assignment", fmt.Sprint(a1))
 	if v["assessment"].(map[string]any)["next"] != "review" {
 		t.Fatalf("con un revisor: %v", v["assessment"])
 	}
-	e.ok(reviewerSays("request_changes", ""), "pr", "verdict", "-task", "1", "-provider", "claudeAgent", "-model", "claude-opus-5-5")
+	// Un encargo aporta un solo veredicto.
+	if r := e.sq(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a1)); r.code == 0 {
+		t.Fatal("el mismo encargo no puede votar dos veces")
+	}
+	e.ok(reviewerSays("request_changes", ""), "pr", "verdict", "-assignment", fmt.Sprint(a2))
 	if n := e.next(); n != "post" {
 		t.Fatalf("next = %s, want post", n)
 	}
@@ -124,16 +168,27 @@ func TestPRReviewEndToEnd(t *testing.T) {
 	if err != nil || !strings.Contains(string(draft), "Divide por cero") {
 		t.Fatalf("borrador: %v\n%s", err, draft)
 	}
-	e.ok("", "gate", "approve", "-task", "1", "-gate", "publish", "-quote", "sí, publícalo")
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "publish", "-quote", "sí, publícalo",
+		"-proposal", fmt.Sprint(post["proposalId"]))
 	post = e.ok("", "pr", "post", "-task", "1")
-	if post["posted"] != true || post["inlineComments"] != float64(1) {
+	if post["posted"] != true || post["inlineComments"] != float64(0) {
 		t.Fatalf("post = %v", post)
 	}
-	if body := e.gh.posted[0]; !strings.Contains(body, `"event":"REQUEST_CHANGES"`) || !strings.Contains(body, `"commit_id":"sha1"`) {
-		t.Fatalf("revisión publicada: %s", body)
+	// Se publica exactamente el texto que aprobó el humano, nada más.
+	var sent struct {
+		Body     string `json:"body"`
+		Event    string `json:"event"`
+		CommitID string `json:"commit_id"`
+		Comments []any  `json:"comments"`
+	}
+	if err := json.Unmarshal([]byte(e.gh.posted[0]), &sent); err != nil {
+		t.Fatal(err)
+	}
+	if sent.Body != string(draft) || sent.Event != "REQUEST_CHANGES" || sent.CommitID != "sha1" || len(sent.Comments) != 0 {
+		t.Fatalf("revisión publicada: %+v", sent)
 	}
 	// La misma ronda no se publica dos veces y ahora le toca al autor.
-	if r := e.sq("", "pr", "post", "-task", "1"); r.code == 0 || !strings.Contains(r.stderr, "ya se publicó") {
+	if r := e.sq("", "pr", "post", "-task", "1"); r.code == 0 || !strings.Contains(r.stderr, "ya se publicó una revisión sobre el commit sha1") {
 		t.Fatalf("doble publicación: %d %s", r.code, r.stderr)
 	}
 	if n := e.next(); n != "wait_author" {
@@ -145,9 +200,8 @@ func TestPRReviewEndToEnd(t *testing.T) {
 	if n := e.next(); n != "review" {
 		t.Fatalf("next = %s, want review", n)
 	}
-	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-task", "1", "-provider", "codex", "-model", "gpt-6.2-sol")
-	e.ok(reviewerSays("approve", `{"severity":"nit","file":"src/ranking.ts","line":3,"message":"Nombre poco claro."}`),
-		"pr", "verdict", "-task", "1", "-provider", "claudeAgent", "-model", "claude-opus-5-5")
+	e.review(reviewerSays("approve", ""),
+		reviewerSays("approve", `{"severity":"nit","file":"src/ranking.ts","line":3,"message":"Nombre poco claro."}`))
 	// Autonomía 0 en el ejemplo: el merge lo decide el humano.
 	if n := e.next(); n != "ask_human" {
 		t.Fatalf("next = %s, want ask_human", n)
@@ -168,13 +222,14 @@ func TestPRReviewEndToEnd(t *testing.T) {
 	if !strings.Contains(merge["proposal"].(string), "AI-640") {
 		t.Fatalf("briefing sin la tarea: %s", merge["proposal"])
 	}
-	e.ok("", "gate", "approve", "-task", "1", "-gate", "merge", "-quote", "dale, mergea")
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "merge", "-quote", "dale, mergea", "-proposal", fmt.Sprint(merge["proposalId"]))
 	merge = e.ok("", "pr", "merge", "-task", "1")
 	if merge["merged"] != true || merge["approvedByHuman"] != true {
 		t.Fatalf("merge = %v", merge)
 	}
-	if !e.gh.called("pr review 42 -R acme/app --approve") || !e.gh.called("pr merge 42 -R acme/app --squash --match-head-commit sha2") {
-		t.Fatalf("calls = %v", e.gh.calls)
+	if len(e.gh.approvals) != 1 || !strings.Contains(e.gh.approvals[0], `"commit_id":"sha2"`) ||
+		!e.gh.called("pr merge 42 -R acme/app --squash --match-head-commit sha2") {
+		t.Fatalf("approvals = %v\ncalls = %v", e.gh.approvals, e.gh.calls)
 	}
 	show := e.ok("", "task", "show", "-id", "1")
 	if show["task"].(map[string]any)["state"] != "done" {
@@ -191,8 +246,7 @@ func TestPRReviewEndToEnd(t *testing.T) {
 func TestPRMergeRefusesUnreviewedCommits(t *testing.T) {
 	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
 	e.ok("", "pr", "sync")
-	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-task", "1", "-provider", "codex", "-model", "m")
-	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-task", "1", "-provider", "claudeAgent", "-model", "m")
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
 	e.ok("", "pr", "merge", "-task", "1") // propone la compuerta
 	e.ok("", "gate", "approve", "-task", "1", "-gate", "merge", "-quote", "sí")
 
@@ -227,12 +281,13 @@ func TestPRVerdictRejectsInvalidReviews(t *testing.T) {
 	e.ok("", "pr", "sync")
 	// Aprobar con un bloqueante no cumple el contrato.
 	bad := reviewerSays("approve", `{"severity":"blocker","message":"rompe el login"}`)
-	if r := e.sq(bad, "pr", "verdict", "-task", "1", "-provider", "codex", "-model", "m"); r.code != 1 || !strings.Contains(r.stdout, `"valid": false`) {
+	a, _ := e.delegate("")
+	if r := e.sq(bad, "pr", "verdict", "-assignment", fmt.Sprint(a)); r.code != 1 || !strings.Contains(r.stdout, `"valid": false`) {
 		t.Fatalf("code %d: %s", r.code, r.stdout)
 	}
 	// Un revisor bloqueado no cuenta como veredicto.
 	blocked := "```json\n{\"status\":\"blocked\",\"summary\":\"no pude correr las pruebas\",\"risks\":[\"falta .env\"]}\n```"
-	if r := e.sq(blocked, "pr", "verdict", "-task", "1", "-provider", "codex", "-model", "m"); r.code != 1 || !strings.Contains(r.stdout, `"recorded": false`) {
+	if r := e.sq(blocked, "pr", "verdict", "-assignment", fmt.Sprint(a)); r.code != 1 || !strings.Contains(r.stdout, `"recorded": false`) {
 		t.Fatalf("code %d: %s", r.code, r.stdout)
 	}
 	if n := e.next(); n != "review" {
@@ -256,6 +311,81 @@ func TestPRCommentNeedsTheHumanEvenInPublishMode(t *testing.T) {
 		t.Fatalf("posted = %s", e.gh.posted[0])
 	}
 	if n := e.next(); n != "wait_author" {
+		t.Fatalf("next = %s", n)
+	}
+}
+
+func TestPRVerdictRejectsLateResults(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	a, _ := e.delegate("")
+	// Mientras el revisor trabaja sobre sha1, el autor empuja sha2.
+	e.gh.sha = "sha2"
+	e.ok("", "pr", "sync")
+	r := e.sq(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a))
+	if r.code == 0 || !strings.Contains(r.stderr, "revisó el commit sha1 y el PR va en sha2") {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+}
+
+func TestPRPostRefusesRedChecks(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	e.review(reviewerSays("request_changes", ""), reviewerSays("request_changes", ""))
+	e.gh.checks = `{"name":"test","status":"COMPLETED","conclusion":"FAILURE"}`
+	if r := e.sq("", "pr", "post", "-task", "1"); r.code != 1 || !strings.Contains(r.stdout, "checks en rojo") || len(e.gh.posted) != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+}
+
+func TestPRMergeApprovalIsForTheBriefingTheHumanSaw(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
+	first := e.ok("", "pr", "merge", "-task", "1")
+	// El autor empuja, se revisa de nuevo y se propone otro briefing…
+	e.gh.sha = "sha2"
+	e.ok("", "pr", "sync")
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
+	e.ok("", "pr", "merge", "-task", "1")
+	// …el «sí» que el humano dio al primero no sirve para el segundo.
+	r := e.sq("", "gate", "approve", "-task", "1", "-gate", "merge", "-quote", "sí", "-proposal", fmt.Sprint(first["proposalId"]))
+	if r.code == 0 || !strings.Contains(r.stderr, "propuesta cambió") || e.gh.called("pr merge") {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+}
+
+func TestPRMergeQueueIsNotADoneMerge(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.gh.queue = true
+	e.ok("", "pr", "sync")
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
+	m := e.ok("", "pr", "merge", "-task", "1")
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "merge", "-quote", "sí", "-proposal", fmt.Sprint(m["proposalId"]))
+	if m := e.ok("", "pr", "merge", "-task", "1"); m["merged"] != false || m["queued"] != true {
+		t.Fatalf("merge = %v", m)
+	}
+	// Cuando GitHub confirma, el sync lo reconoce como merge de la squad.
+	e.gh.state = "MERGED"
+	out := e.ok("", "pr", "sync")
+	if closed := out["closed"].([]any); len(closed) != 1 || !strings.Contains(fmt.Sprint(closed[0]), "mergeado por la squad") {
+		t.Fatalf("sync = %v", out)
+	}
+	if show := e.ok("", "task", "show", "-id", "1"); show["task"].(map[string]any)["state"] != "done" {
+		t.Fatalf("task = %v", show["task"])
+	}
+	if m := e.ok("", "pr", "metrics"); m["merged"] != float64(1) {
+		t.Fatalf("metrics = %v", m)
+	}
+}
+
+func TestPRSyncReopensClosedPRs(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	e.gh.state = "CLOSED"
+	e.ok("", "pr", "sync")
+	e.gh.state = "OPEN"
+	if n := e.next(); n != "review" {
 		t.Fatalf("next = %s", n)
 	}
 }

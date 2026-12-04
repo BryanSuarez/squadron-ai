@@ -79,27 +79,32 @@ func ParseRef(ref string) (repo string, number int, err error) {
 
 // PR es lo que sq necesita de un pull request para decidir.
 type PR struct {
-	Repo           string    `json:"repo"`
-	Number         int       `json:"number"`
-	Title          string    `json:"title"`
-	URL            string    `json:"url"`
-	Author         string    `json:"author"`
-	Body           string    `json:"body,omitempty"`
-	State          string    `json:"state"` // OPEN | MERGED | CLOSED
-	Draft          bool      `json:"draft"`
-	HeadRef        string    `json:"headRef"`
-	HeadSHA        string    `json:"headSha"`
-	BaseRef        string    `json:"baseRef"`
-	Additions      int       `json:"additions"`
-	Deletions      int       `json:"deletions"`
-	ChangedFiles   int       `json:"changedFiles"`
-	Mergeable      string    `json:"mergeable"` // MERGEABLE | CONFLICTING | UNKNOWN
-	ReviewDecision string    `json:"reviewDecision,omitempty"`
-	MergedBy       string    `json:"mergedBy,omitempty"`
-	Checks         Checks    `json:"checks"`
-	Files          []string  `json:"files"`
-	CreatedAt      time.Time `json:"createdAt"`
-	UpdatedAt      time.Time `json:"updatedAt"`
+	Repo           string `json:"repo"`
+	Number         int    `json:"number"`
+	Title          string `json:"title"`
+	URL            string `json:"url"`
+	Author         string `json:"author"`
+	Body           string `json:"body,omitempty"`
+	State          string `json:"state"` // OPEN | MERGED | CLOSED
+	Draft          bool   `json:"draft"`
+	HeadRef        string `json:"headRef"`
+	HeadSHA        string `json:"headSha"`
+	BaseRef        string `json:"baseRef"`
+	Additions      int    `json:"additions"`
+	Deletions      int    `json:"deletions"`
+	ChangedFiles   int    `json:"changedFiles"`
+	Mergeable      string `json:"mergeable"` // MERGEABLE | CONFLICTING | UNKNOWN
+	ReviewDecision string `json:"reviewDecision,omitempty"`
+	MergedBy       string `json:"mergedBy,omitempty"`
+	Checks         Checks `json:"checks"`
+	// Files incluye las rutas de origen de los renombres: mover un archivo
+	// fuera de una ruta sensible también toca esa ruta.
+	Files []string `json:"files"`
+	// FilesComplete es false si GitHub no devolvió la lista entera (tope de
+	// 3000 archivos o menos archivos de los que dice changedFiles).
+	FilesComplete bool      `json:"filesComplete"`
+	CreatedAt     time.Time `json:"createdAt"`
+	UpdatedAt     time.Time `json:"updatedAt"`
 }
 
 func (p PR) Ref() string { return Ref(p.Repo, p.Number) }
@@ -172,12 +177,37 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (PR, 
 	}
 	pr.Repo = repo
 	files, err := c.run(ctx, nil, nil, "api", "--paginate",
-		fmt.Sprintf("repos/%s/pulls/%d/files", repo, number), "--jq", ".[].filename")
+		fmt.Sprintf("repos/%s/pulls/%d/files", repo, number), "--jq", filesJQ)
 	if err != nil {
 		return PR{}, err
 	}
-	pr.Files = strings.Fields(string(files))
+	pr.Files, pr.FilesComplete = parseFiles(string(files), pr.ChangedFiles)
 	return pr, nil
+}
+
+// filesJQ emite una línea por ruta: "f<TAB>ruta" y, si es un renombre,
+// "p<TAB>ruta de origen". Las rutas pueden tener espacios.
+const filesJQ = `.[] | "f\t" + .filename, (if .previous_filename then "p\t" + .previous_filename else empty end)`
+
+// maxListedFiles es el tope de archivos que devuelve la API de GitHub.
+const maxListedFiles = 3000
+
+func parseFiles(out string, changed int) ([]string, bool) {
+	files := []string{}
+	listed := 0
+	for line := range strings.SplitSeq(strings.TrimRight(out, "\n"), "\n") {
+		kind, path, ok := strings.Cut(line, "\t")
+		if !ok || path == "" {
+			continue
+		}
+		if kind == "f" {
+			listed++
+		}
+		if !slices.Contains(files, path) {
+			files = append(files, path)
+		}
+	}
+	return files, listed >= changed && listed < maxListedFiles
 }
 
 func parseView(data []byte) (PR, error) {
@@ -302,7 +332,9 @@ func (c *Client) PostReview(ctx context.Context, repo string, number int, r Revi
 		return err
 	}
 	_, err = c.run(ctx, body, c.writeEnv, "api", "--method", "POST", path, "--input", "-")
-	if err == nil || len(r.Comments) == 0 {
+	// Solo un rechazo explícito (422) prueba que la revisión no se creó. Ante
+	// otro error (red, 5xx) reintentar podría publicarla dos veces.
+	if err == nil || len(r.Comments) == 0 || !strings.Contains(err.Error(), "HTTP 422") {
 		return err
 	}
 	r.Comments, r.Body = nil, fallback
@@ -315,9 +347,16 @@ func (c *Client) PostReview(ctx context.Context, repo string, number int, r Revi
 	return ErrInlineRejected
 }
 
-// Approve aprueba el PR con la cuenta del humano.
-func (c *Client) Approve(ctx context.Context, repo string, number int, body string) error {
-	_, err := c.run(ctx, nil, nil, "pr", "review", strconv.Itoa(number), "-R", repo, "--approve", "--body", body)
+// Approve aprueba el commit revisado con la cuenta del humano. La aprobación
+// queda atada a headSHA: si el autor empuja otro commit, GitHub la muestra
+// sobre el anterior.
+func (c *Client) Approve(ctx context.Context, repo string, number int, headSHA, body string) error {
+	payload, err := json.Marshal(Review{CommitID: headSHA, Body: body, Event: "APPROVE"})
+	if err != nil {
+		return err
+	}
+	_, err = c.run(ctx, payload, nil, "api", "--method", "POST",
+		fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number), "--input", "-")
 	return err
 }
 

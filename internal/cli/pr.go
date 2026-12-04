@@ -22,7 +22,8 @@ import (
 
 // Toda escritura en GitHub pasa por estos comandos, no por gh directo: así
 // sq puede negarse a publicar sin la revisión cruzada, sin la aprobación del
-// humano o con checks en rojo.
+// humano o con checks en rojo. Cada decisión se toma con la lectura de
+// GitHub de ese momento, no con la foto guardada por un sync anterior.
 
 const reviewType = "review"
 
@@ -50,7 +51,7 @@ func prInput(ctx context.Context, c *config.Config, s *store.Store, t store.Task
 	if err != nil {
 		return review.Input{}, err
 	}
-	posted, err := s.PostedRound(ctx, t.ID)
+	spoke, err := s.SpokeOn(ctx, t.ID, sp.PR.HeadSHA)
 	if err != nil {
 		return review.Input{}, err
 	}
@@ -59,14 +60,14 @@ func prInput(ctx context.Context, c *config.Config, s *store.Store, t store.Task
 		return review.Input{}, err
 	}
 	return review.Input{
-		PR:          sp.PR,
-		Linked:      sp.Linked,
-		Round:       review.RoundFor(verdicts, sp.PR.HeadSHA),
-		PostedRound: posted,
-		CostUSD:     cost,
-		Policy:      c.Policy,
-		Review:      c.Review,
-		MergeGate:   slices.Contains(gate.ForType(c, t.Kind, t.Type), gate.Merge),
+		PR:        sp.PR,
+		Linked:    sp.Linked,
+		Round:     review.RoundFor(verdicts, sp.PR.HeadSHA),
+		Spoke:     spoke,
+		CostUSD:   cost,
+		Policy:    c.Policy,
+		Review:    c.Review,
+		MergeGate: slices.Contains(gate.ForType(c, t.Kind, t.Type), gate.Merge),
 	}, nil
 }
 
@@ -83,7 +84,9 @@ func prTask(ctx context.Context, s *store.Store, id int64) (store.Task, store.St
 	return t, sp, err
 }
 
-// refresh vuelve a leer el PR en GitHub y guarda la foto.
+// refresh lee el PR en GitHub, guarda la foto y devuelve esa misma lectura.
+// No se relee de la base: otro sync podría haber guardado una foto vieja en
+// el medio.
 func refresh(ctx context.Context, c *config.Config, s *store.Store, gh *github.Client, t store.Task) (store.StoredPR, error) {
 	repo, n, err := github.ParseRef(t.Ref)
 	if err != nil {
@@ -97,7 +100,7 @@ func refresh(ctx context.Context, c *config.Config, s *store.Store, gh *github.C
 	if err := s.SavePR(ctx, t.ID, pr, linked); err != nil {
 		return store.StoredPR{}, err
 	}
-	return s.PullRequest(ctx, t.ID)
+	return store.StoredPR{PR: pr, Linked: linked, SyncedAt: time.Now()}, nil
 }
 
 // moveVia lleva la tarea por los estados indicados, saltando los que ya
@@ -113,6 +116,40 @@ func moveVia(ctx context.Context, s *store.Store, t store.Task, note string, sta
 		}
 	}
 	return t, nil
+}
+
+// finishMerge cierra la tarea cuando GitHub confirma el merge de la squad.
+// Es idempotente: lo llaman sq pr merge y sq pr sync, en cualquier orden.
+func finishMerge(ctx context.Context, c *config.Config, s *store.Store, t store.Task, pr github.PR, human bool) error {
+	merged, err := s.HasAction(ctx, t.ID, store.ActionMerged)
+	if err != nil {
+		return err
+	}
+	if !merged {
+		verdicts, err := s.Verdicts(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: review.RoundFor(verdicts, pr.HeadSHA).Number,
+			Action: store.ActionMerged, Human: human, HeadSHA: pr.HeadSHA, Detail: pr.Title}); err != nil {
+			return err
+		}
+	}
+	if t.State == task.Done {
+		return nil
+	}
+	if t, err = moveVia(ctx, s, t, "aprobado por la revisión cruzada", task.Reviewing); err != nil {
+		return err
+	}
+	st, err := s.GateStatus(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	if err := gate.CheckMove(c, t.Kind, t.Type, task.Done, st); err != nil {
+		return fmt.Errorf("mergeado en GitHub, pero la tarea no pudo cerrarse: %w", err)
+	}
+	_, err = s.MoveTask(ctx, t.ID, task.Done, "squash and merge confirmado por GitHub")
+	return err
 }
 
 // queueItem es una fila de la cola de revisión.
@@ -181,7 +218,7 @@ func (a app) prSync(ctx context.Context, args []string) error {
 		Task  int64  `json:"task"`
 		Ref   string `json:"ref"`
 		State string `json:"state"`
-		By    string `json:"mergedBy,omitempty"`
+		Note  string `json:"note"`
 	}
 	// Listas vacías como [] y no null: los agentes leen el JSON tal cual.
 	queue, closed, failures := []queueItem{}, []closedPR{}, []failure{}
@@ -191,7 +228,7 @@ func (a app) prSync(ctx context.Context, args []string) error {
 		case err != nil:
 			failures = append(failures, failure{ref, err.Error()})
 		case gone != nil:
-			closed = append(closed, closedPR{gone.ID, gone.Ref, item.Next, item.Author})
+			closed = append(closed, closedPR{gone.ID, gone.Ref, item.Next, strings.Join(item.Why, "; ")})
 		default:
 			queue = append(queue, item)
 		}
@@ -223,7 +260,8 @@ func (a app) prSync(ctx context.Context, args []string) error {
 }
 
 // syncOne sincroniza un PR. Si ya no está abierto, cierra la tarea y la
-// devuelve en gone.
+// devuelve en gone: como done si fue un merge de la squad, como closed si
+// pasó fuera de ella.
 func (a app) syncOne(ctx context.Context, c *config.Config, s *store.Store, gh *github.Client, ref string) (queueItem, *store.Task, error) {
 	repo, n, err := github.ParseRef(ref)
 	if err != nil {
@@ -249,16 +287,35 @@ func (a app) syncOne(ctx context.Context, c *config.Config, s *store.Store, gh *
 		return queueItem{}, nil, err
 	}
 	if pr.State != "OPEN" {
-		if !t.State.Closed() {
-			note := "cerrado en GitHub"
-			if pr.State == "MERGED" {
-				note = "mergeado en GitHub por " + pr.MergedBy
-			}
-			if t, err = s.MoveTask(ctx, t.ID, task.Closed, note); err != nil {
+		gone := func(note string) (queueItem, *store.Task, error) {
+			return queueItem{Assessment: review.Assessment{Next: pr.State, Why: []string{note}}}, &t, nil
+		}
+		requested, err := s.HasAction(ctx, t.ID, store.ActionMergeRequested)
+		if err != nil {
+			return queueItem{}, nil, err
+		}
+		switch {
+		case pr.State == "MERGED" && requested:
+			if err := finishMerge(ctx, c, s, t, pr, false); err != nil {
 				return queueItem{}, nil, err
 			}
+			return gone("mergeado por la squad")
+		case t.State.Closed():
+			return gone("ya estaba cerrado")
 		}
-		return queueItem{Author: pr.MergedBy, Assessment: review.Assessment{Next: pr.State}}, &t, nil
+		note := "cerrado en GitHub"
+		if pr.State == "MERGED" {
+			note = "mergeado en GitHub por " + pr.MergedBy
+		}
+		if t, err = s.MoveTask(ctx, t.ID, task.Closed, note); err != nil {
+			return queueItem{}, nil, err
+		}
+		return gone(note)
+	}
+	if t.State == task.Closed {
+		if t, err = s.MoveTask(ctx, t.ID, task.Queued, "reabierto en GitHub"); err != nil {
+			return queueItem{}, nil, err
+		}
 	}
 	in, err := prInput(ctx, c, s, t, store.StoredPR{PR: pr, Linked: linked})
 	if err != nil {
@@ -321,19 +378,34 @@ func (a app) prShow(ctx context.Context, args []string) error {
 	})
 }
 
+// reviewBrief es la parte del encargo que fija qué revisar: el revisor lee
+// el diff de ese commit, no el del PR, que puede cambiar mientras trabaja.
+func reviewBrief(a store.Assignment, pr github.PR) string {
+	return fmt.Sprintf(`## Encargo de revisión %d
+
+- PR: %s (%s)
+- Commit a revisar: %s
+- Rama base: %s
+
+Lee el diff de ese commit, no el del PR (el autor puede empujar mientras revisas):
+
+    gh api -H "Accept: application/vnd.github.diff" repos/%s/compare/%s...%s
+
+Tu veredicto se registra con sq pr verdict -assignment %d.
+`, a.ID, pr.Ref(), pr.URL, a.HeadSHA, pr.BaseRef, pr.Repo, pr.BaseRef, a.HeadSHA, a.ID)
+}
+
 func (a app) prVerdict(ctx context.Context, args []string) error {
 	fs := flags("pr verdict")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
 	dbPath := fs.String("db", "", "ruta de la base")
-	id := fs.Int64("task", 0, "id de la tarea")
+	assignment := fs.Int64("assignment", 0, "encargo de revisión que devolvió sq delegate")
 	role := fs.String("role", "team-pr-reviewer", "rol que revisó")
-	provider := fs.String("provider", "", "proveedor del revisor (claudeAgent, codex…)")
-	model := fs.String("model", "", "modelo del revisor")
 	input := fs.String("input", "-", "respuesta del revisor; - = stdin")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	if err := required(fs, "task", "provider", "model"); err != nil {
+	if err := required(fs, "assignment"); err != nil {
 		return err
 	}
 	c, err := loadConfig(*cfgPath)
@@ -356,12 +428,23 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	t, sp, err := prTask(ctx, s, *id)
+	asg, err := s.Assignment(ctx, *assignment)
 	if err != nil {
 		return err
 	}
-	if sp.PR.State != "OPEN" {
+	t, sp, err := prTask(ctx, s, asg.TaskID)
+	if err != nil {
+		return err
+	}
+	switch {
+	case sp.PR.State != "OPEN":
 		return fmt.Errorf("%s ya no está abierto en GitHub", t.Ref)
+	case asg.Used:
+		return fmt.Errorf("el encargo de revisión %d ya tiene veredicto: delega uno nuevo", asg.ID)
+	case asg.HeadSHA != sp.PR.HeadSHA:
+		// Resultado tardío: se revisó un commit que ya no es el del PR.
+		return fmt.Errorf("el encargo %d revisó el commit %s y el PR va en %s: delega una revisión nueva",
+			asg.ID, short(asg.HeadSHA), short(sp.PR.HeadSHA))
 	}
 	roleExists := func(name string) bool { _, ok := c.Roles[name]; return ok }
 	res, err := result.Parse(string(text), r.Kind, roleExists)
@@ -372,7 +455,7 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 		return errReported
 	}
 	if res.Status != "ok" {
-		if _, err := s.RecordStep(ctx, store.Step{TaskID: t.ID, Role: *role, Provider: *provider, Model: *model,
+		if _, err := s.RecordStep(ctx, store.Step{TaskID: t.ID, Role: *role, Provider: asg.Provider, Model: asg.Model,
 			Status: "failed", Summary: res.Status + ": " + res.Summary}); err != nil {
 			return err
 		}
@@ -383,20 +466,22 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 		}
 		return errReported
 	}
-
+	if _, err := s.UseAssignment(ctx, asg.ID); err != nil {
+		return err
+	}
 	verdicts, err := s.Verdicts(ctx, t.ID)
 	if err != nil {
 		return err
 	}
-	round := review.RoundFor(verdicts, sp.PR.HeadSHA)
+	round := review.RoundFor(verdicts, asg.HeadSHA)
 	v, err := s.AddVerdict(ctx, t.ID, review.Verdict{
-		Round: round.Number, HeadSHA: sp.PR.HeadSHA, Provider: *provider, Model: *model,
+		Round: round.Number, HeadSHA: asg.HeadSHA, Provider: asg.Provider, Model: asg.Model,
 		Verdict: res.Verdict, Summary: res.Summary, Findings: res.Findings,
 	})
 	if err != nil {
 		return err
 	}
-	if _, err := s.RecordStep(ctx, store.Step{TaskID: t.ID, Role: *role, Provider: *provider, Model: *model,
+	if _, err := s.RecordStep(ctx, store.Step{TaskID: t.ID, Role: *role, Provider: asg.Provider, Model: asg.Model,
 		Status: "ok", Summary: res.Verdict + ": " + res.Summary}); err != nil {
 		return err
 	}
@@ -422,14 +507,14 @@ func (a app) awaitPublish(ctx context.Context, s *store.Store, dbPath string, t 
 		return true, nil
 	case d.Status == "rejected" && d.Proposal == text:
 		if err := a.print(map[string]any{"posted": false, "rejected": true,
-			"next": "el humano rechazó este texto: corrige con los revisores (sq pr verdict) o descártalo"}); err != nil {
+			"next": "el humano rechazó este texto: corrige con los revisores o descártalo"}); err != nil {
 			return false, err
 		}
 		return false, errReported
 	case d.Status == "pending" && d.Proposal == text:
 		// Ya está propuesto; no se duplica.
 	default:
-		if err := s.ProposeGate(ctx, t.ID, gate.Publish, text); err != nil {
+		if d.ProposalID, err = s.ProposeGate(ctx, t.ID, gate.Publish, text); err != nil {
 			return false, err
 		}
 	}
@@ -438,8 +523,8 @@ func (a app) awaitPublish(ctx context.Context, s *store.Store, dbPath string, t 
 		return false, err
 	}
 	return false, a.print(map[string]any{
-		"posted": false, "needs": gate.Publish, "why": why, "draftPath": draft, "proposal": text,
-		"next": "muestra la propuesta al humano, registra su respuesta con sq gate approve|reject -gate publish y vuelve a correr sq pr post",
+		"posted": false, "needs": gate.Publish, "why": why, "draftPath": draft, "proposal": text, "proposalId": d.ProposalID,
+		"next": fmt.Sprintf("muestra la propuesta al humano, registra su respuesta con sq gate approve|reject -task %d -gate publish -proposal %d y vuelve a correr sq pr post", t.ID, d.ProposalID),
 	})
 }
 
@@ -483,62 +568,68 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	t, sp, err := prTask(ctx, s, *id)
+	t, _, err := prTask(ctx, s, *id)
 	if err != nil {
 		return err
 	}
 	gh, identity := a.ghClient(c)
-	// Se publica sobre el commit revisado: si el autor subió algo, la
-	// revisión quedó vieja.
-	reviewed := sp.PR.HeadSHA
-	if sp, err = refresh(ctx, c, s, gh, t); err != nil {
+	sp, err := refresh(ctx, c, s, gh, t)
+	if err != nil {
 		return err
 	}
-	if sp.PR.State != "OPEN" {
-		return fmt.Errorf("%s ya no está abierto en GitHub", t.Ref)
-	}
+	pr := sp.PR
 	in, err := prInput(ctx, c, s, t, sp)
 	if err != nil {
 		return err
 	}
-	repo, n := sp.PR.Repo, sp.PR.Number
 
 	if *message != "" {
+		if pr.State != "OPEN" {
+			return fmt.Errorf("%s ya no está abierto en GitHub", t.Ref)
+		}
 		text, err := readInput(a.stdin, *message)
 		if err != nil {
 			return err
 		}
-		body := "🤖 **Revisión automatizada (SquadronAI)**\n\n" + strings.TrimSpace(string(text)) + "\n"
-		// Un comentario libre lo decide siempre el humano.
+		// El commit va en el texto: aprobar este comentario no autoriza
+		// repetirlo sobre otro commit.
+		body := fmt.Sprintf("🤖 **Revisión automatizada (SquadronAI)** · commit %s\n\n%s\n", short(pr.HeadSHA), strings.TrimSpace(string(text)))
+		// Un comentario libre no pasa por la revisión cruzada: lo decide
+		// siempre el humano, también en modo publish.
 		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, body, []string{"un comentario libre siempre lo aprueba el humano"}); !ok {
 			return err
 		}
-		rev := github.Review{CommitID: sp.PR.HeadSHA, Body: body, Event: "COMMENT"}
+		rev := github.Review{CommitID: pr.HeadSHA, Body: body, Event: "COMMENT"}
 		if *dryRun {
 			return a.print(map[string]any{"posted": false, "dryRun": true, "review": rev})
 		}
-		if err := gh.PostReview(ctx, repo, n, rev, body); err != nil {
+		if err := gh.PostReview(ctx, pr.Repo, pr.Number, rev, body); err != nil {
 			return err
 		}
-		if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionCommented, Human: true}); err != nil {
+		if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionCommented,
+			Human: true, HeadSHA: pr.HeadSHA}); err != nil {
 			return err
 		}
-		return a.print(map[string]any{"posted": true, "event": rev.Event, "identity": identity, "url": sp.PR.URL})
+		return a.print(map[string]any{"posted": true, "event": rev.Event, "identity": identity, "url": pr.URL})
 	}
 
 	r := in.Round
+	if blockers := review.Preconditions(pr); len(blockers) > 0 {
+		if err := a.print(map[string]any{"posted": false, "blockers": blockers}); err != nil {
+			return err
+		}
+		return errReported
+	}
 	switch {
-	case sp.PR.HeadSHA != reviewed:
-		return fmt.Errorf("el autor subió commits nuevos (%s → %s): la ronda %d quedó vieja; revisa de nuevo",
-			short(reviewed), short(sp.PR.HeadSHA), r.Number-1)
-	case r.Number <= in.PostedRound:
-		return fmt.Errorf("la ronda %d ya se publicó; falta que el autor suba cambios", r.Number)
+	case in.Spoke:
+		return fmt.Errorf("ya se publicó una revisión sobre el commit %s; falta que el autor suba cambios", short(pr.HeadSHA))
 	case r.Decision == review.Pending:
-		return fmt.Errorf("falta la revisión cruzada: hacen falta veredictos de dos proveedores (hay %v)", r.Providers())
+		return fmt.Errorf("falta la revisión cruzada del commit %s: hacen falta veredictos de dos proveedores (hay %v)",
+			short(pr.HeadSHA), r.Providers())
 	case r.Decision == review.Approve:
 		return fmt.Errorf("los dos revisores aprueban: usa sq pr merge")
 	}
-	rev, fallback := review.Compose(r, sp.PR.HeadSHA, c.Review.CommentLimit())
+	rev, fallback := review.Compose(r, pr.HeadSHA, c.Review.CommentLimit())
 	var why []string
 	if c.Review.Calibrating() {
 		why = append(why, "modo calibración: cada revisión la aprueba el humano antes de publicarse")
@@ -551,17 +642,20 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, fallback, why); !ok {
 			return err
 		}
+		// Se publica exactamente lo que el humano aprobó: el texto completo,
+		// sin comentarios por línea que no vio.
+		rev = github.Review{CommitID: pr.HeadSHA, Body: fallback, Event: rev.Event}
 	}
 	if *dryRun {
 		return a.print(map[string]any{"posted": false, "dryRun": true, "review": rev})
 	}
-	err = gh.PostReview(ctx, repo, n, rev, fallback)
+	err = gh.PostReview(ctx, pr.Repo, pr.Number, rev, fallback)
 	inlineRejected := errors.Is(err, github.ErrInlineRejected)
 	if err != nil && !inlineRejected {
 		return err
 	}
 	if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: r.Number, Action: store.ActionPosted,
-		Human: human, Detail: rev.Event}); err != nil {
+		Human: human, HeadSHA: pr.HeadSHA, Detail: rev.Event}); err != nil {
 		return err
 	}
 	if _, err := moveVia(ctx, s, t, "cambios pedidos en la ronda "+fmt.Sprint(r.Number), task.Reviewing, task.ChangesRequested); err != nil {
@@ -569,7 +663,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	}
 	return a.print(map[string]any{
 		"posted": true, "event": rev.Event, "round": r.Number, "inlineComments": len(rev.Comments),
-		"inlineRejected": inlineRejected, "identity": identity, "url": sp.PR.URL,
+		"inlineRejected": inlineRejected, "identity": identity, "url": pr.URL,
 	})
 }
 
@@ -601,11 +695,11 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 		return err
 	}
 	gh, _ := a.ghClient(c)
-	// Se decide con lo que hay en GitHub ahora, no con la foto del sync.
 	sp, err := refresh(ctx, c, s, gh, t)
 	if err != nil {
 		return err
 	}
+	pr := sp.PR
 	in, err := prInput(ctx, c, s, t, sp)
 	if err != nil {
 		return err
@@ -619,64 +713,69 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	}
 	approvedByHuman := false
 	if len(human) > 0 {
+		// El humano aprueba un briefing que nombra el commit y los
+		// veredictos: si algo de eso cambió, el texto cambia y la aprobación
+		// anterior no sirve.
+		proposal := review.Briefing(in, human, "¿Lo mergeo? Responde con tus palabras; quedan registradas.")
 		d, err := s.LatestGate(ctx, t.ID, gate.Merge)
 		if err != nil {
 			return err
 		}
-		// Solo vale una decisión posterior al último veredicto: aprobar una
-		// versión anterior del PR no autoriza a mergear la actual.
-		fresh := !d.At.Before(in.Round.LastVerdictAt)
 		switch {
-		case d.Status == "approved" && fresh:
+		case d.Status == "approved" && d.Proposal == proposal:
 			approvedByHuman = true
-		case d.Status == "rejected" && fresh:
+		case d.Status == "rejected" && d.Proposal == proposal:
 			if err := a.print(map[string]any{"merged": false, "rejected": true, "why": human,
 				"next": "el humano no autorizó el merge: pregúntale qué falta"}); err != nil {
 				return err
 			}
 			return errReported
 		default:
-			proposal := review.Briefing(in, human, "¿Lo mergeo? Responde con tus palabras; quedan registradas.")
-			if d.Status != "pending" || !fresh {
-				if err := s.ProposeGate(ctx, t.ID, gate.Merge, proposal); err != nil {
+			if d.Status != "pending" || d.Proposal != proposal {
+				if d.ProposalID, err = s.ProposeGate(ctx, t.ID, gate.Merge, proposal); err != nil {
 					return err
 				}
 			}
 			return a.print(map[string]any{"merged": false, "needs": gate.Merge, "why": human, "proposal": proposal,
-				"next": "muestra la propuesta al humano, registra su respuesta con sq gate approve|reject -gate merge y vuelve a correr sq pr merge"})
+				"proposalId": d.ProposalID,
+				"next":       fmt.Sprintf("muestra la propuesta al humano, registra su respuesta con sq gate approve|reject -task %d -gate merge -proposal %d y vuelve a correr sq pr merge", t.ID, d.ProposalID)})
 		}
 	}
-	subject := fmt.Sprintf("%s (#%d)", sp.PR.Title, sp.PR.Number)
+	subject := fmt.Sprintf("%s (#%d)", pr.Title, pr.Number)
 	approval := review.ApproveBody(in.Round)
 	if *dryRun {
 		return a.print(map[string]any{"merged": false, "dryRun": true, "subject": subject, "approval": approval,
 			"approvedByHuman": approvedByHuman})
 	}
-	if err := gh.Approve(ctx, sp.PR.Repo, sp.PR.Number, approval); err != nil {
+	// Se registra la intención antes de tocar GitHub: si un sync ve el PR
+	// mergeado antes de que esto termine, sabe que fue la squad.
+	if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionMergeRequested,
+		Human: approvedByHuman, HeadSHA: pr.HeadSHA, Detail: subject}); err != nil {
 		return err
 	}
-	if err := gh.Merge(ctx, sp.PR.Repo, sp.PR.Number, sp.PR.HeadSHA, subject); err != nil {
+	if err := gh.Approve(ctx, pr.Repo, pr.Number, pr.HeadSHA, approval); err != nil {
 		return err
 	}
-	if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionMerged,
-		Human: approvedByHuman, Detail: subject}); err != nil {
+	if err := gh.Merge(ctx, pr.Repo, pr.Number, pr.HeadSHA, subject); err != nil {
 		return err
 	}
-	t, err = moveVia(ctx, s, t, "aprobado por la revisión cruzada", task.Reviewing)
+	// gh puede terminar bien dejando el PR en la merge queue o con
+	// auto-merge: solo cuenta como mergeado cuando GitHub lo confirma.
+	after, err := gh.PullRequest(ctx, pr.Repo, pr.Number)
 	if err != nil {
 		return err
 	}
-	st, err := s.GateStatus(ctx, t.ID)
-	if err != nil {
+	if after.State != "MERGED" {
+		return a.print(map[string]any{"merged": false, "queued": true, "subject": subject, "url": pr.URL,
+			"next": "GitHub dejó el PR en cola o con auto-merge; sq pr sync cerrará la tarea cuando GitHub confirme el merge"})
+	}
+	if err := s.SavePR(ctx, t.ID, after, sp.Linked); err != nil {
 		return err
 	}
-	if err := gate.CheckMove(c, t.Kind, t.Type, task.Done, st); err != nil {
-		return fmt.Errorf("mergeado en GitHub, pero la tarea no pudo cerrarse: %w", err)
-	}
-	if _, err := s.MoveTask(ctx, t.ID, task.Done, "squash and merge: "+subject); err != nil {
+	if err := finishMerge(ctx, c, s, t, after, approvedByHuman); err != nil {
 		return err
 	}
-	return a.print(map[string]any{"merged": true, "subject": subject, "approvedByHuman": approvedByHuman, "url": sp.PR.URL})
+	return a.print(map[string]any{"merged": true, "subject": subject, "approvedByHuman": approvedByHuman, "url": pr.URL})
 }
 
 func (a app) prMetrics(ctx context.Context, args []string) error {

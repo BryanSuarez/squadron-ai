@@ -26,13 +26,18 @@ dev: preparar-pr ─► PR listo, con la tarea de Linear, pide revisión al tech
 | Regla | Dónde |
 |---|---|
 | Nada se publica, aprueba ni mergea sin pasar por `sq pr post` o `sq pr merge` | skill + rol |
+| Un veredicto solo cuenta contra un **encargo** que sq creó al delegar: proveedor, modelo y commit salen del encargo; un resultado sobre un commit viejo se rechaza | `prVerdict` |
 | Hacen falta veredictos de **dos proveedores distintos** sobre el **mismo commit** | `review.RoundFor` |
 | Un commit nuevo abre otra ronda: una aprobación vieja no sirve para mergear | `review.MergeCheck` |
-| No se mergea con checks en rojo o en curso, conflictos o en borrador | `review.MergeCheck` |
+| No se publica ni se mergea con checks en rojo o en curso, conflictos o en borrador | `review.Preconditions` |
+| Cada decisión del humano queda atada al id de la propuesta que vio; si cambió, se rechaza | `store.DecideGate` |
+| Las decisiones se toman con la lectura de GitHub de ese momento, no con la foto de un sync | `refresh` |
+| La aprobación en GitHub va atada al commit revisado (`commit_id`) | `github.Approve` |
+| Un merge que GitHub deja en cola no cuenta hasta que GitHub lo confirma | `prMerge`, `syncOne` |
 | Un repo sin checks de CI no se mergea sin humano (salvo `allow_no_checks`) | `review.Risk` |
 | Rutas sensibles, PR sin tarea, más de 800 líneas, desacuerdo, más de 3 rondas o gasto sobre el tope → decide el humano | `policy` |
-| En calibración se publica **solo el texto exacto** que aprobó el humano | `awaitPublish` |
-| La aprobación de merge vale solo si es posterior al último veredicto | `prMerge` |
+| En calibración se publica **solo el texto exacto** que aprobó el humano, sin comentarios por línea que no vio | `awaitPublish`, `prPost` |
+| La aprobación de merge es sobre un briefing que nombra el commit y los veredictos: si algo cambia, hay que aprobar de nuevo | `review.Briefing` |
 | El merge usa `--match-head-commit`: si alguien empuja en medio, GitHub lo rechaza | `github.Merge` |
 | Un PR de más de 800 líneas sin revisar va al humano **antes** de gastar en revisores | `review.Assess` |
 
@@ -41,7 +46,8 @@ dev: preparar-pr ─► PR listo, con la tarea de Linear, pide revisión al tech
 ```sh
 sq pr sync                       # la cola: qué sigue con cada PR y por qué
 sq pr show -task N [-refresh]    # contexto para los revisores
-sq pr verdict -task N -provider codex -model gpt-6.2-sol < respuesta.md
+sq delegate -role team-pr-reviewer -task N -catalog F   # devuelve assignment
+sq pr verdict -assignment A < respuesta.md
 sq pr post -task N [-dry-run]    # cambios pedidos (o -message para un comentario)
 sq pr merge -task N [-dry-run]   # approve + squash and merge
 sq pr metrics [-since 720h]
@@ -96,6 +102,15 @@ apruebas cuando la leas.
   pasa por el humano.
 
 ## Límites conocidos
+
+- `sq` corre con la identidad del humano: cualquier proceso con su sesión
+  puede registrar una aprobación. La cita queda como auditoría; la garantía
+  dura es de GitHub. Configura en cada repo **checks requeridos y revisión
+  obligatoria** (rulesets o branch protection) para que ni `sq` ni nadie pueda
+  saltárselos.
+- La primera revisión IA de la capa 1 (`templates/github`) comenta directo en
+  el PR: es informativa, no aprueba ni pide cambios, y solo tiene permiso para
+  `gh pr comment`.
 
 - La búsqueda usa `review-requested:@me`: los PRs llegan cuando el dev te pide
   revisión. Los que la squad ya conoce se siguen sincronizando aunque GitHub te
