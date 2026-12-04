@@ -105,17 +105,26 @@ var ErrNoCandidate = errors.New("ningún candidato del perfil está disponible")
 // Cada proveedor nombra distinto la opción de esfuerzo de razonamiento.
 var effortOptionIDs = []string{"effort", "reasoningEffort"}
 
-// Resolve devuelve el primer candidato disponible. Si avoidProvider no está
-// vacío, se descartan los candidatos de ese proveedor: así un revisor nunca
-// es del mismo proveedor que escribió el código.
-func (cat *Catalog) Resolve(candidates []string, avoidProvider string) (Resolution, error) {
+// Constraints filtra los candidatos de un perfil.
+type Constraints struct {
+	// Avoid descarta un proveedor: así un revisor nunca es del mismo
+	// proveedor que escribió el código.
+	Avoid string
+	// Requires son herramientas que el proveedor debe tener (por ejemplo linear).
+	Requires []string
+	// ProviderTools dice qué herramientas tiene cada proveedor.
+	ProviderTools map[string][]string
+}
+
+// Resolve devuelve el primer candidato disponible que cumple las restricciones.
+func (cat *Catalog) Resolve(candidates []string, cons Constraints) (Resolution, error) {
 	var res Resolution
 	for _, raw := range candidates {
 		c, err := ParseCandidate(raw)
 		if err != nil {
 			return res, err
 		}
-		target, reason := cat.match(c, avoidProvider)
+		target, reason := cat.match(c, cons)
 		if reason != "" {
 			res.Skipped = append(res.Skipped, Skip{Candidate: raw, Reason: reason})
 			continue
@@ -126,9 +135,14 @@ func (cat *Catalog) Resolve(candidates []string, avoidProvider string) (Resoluti
 	return res, ErrNoCandidate
 }
 
-func (cat *Catalog) match(c Candidate, avoidProvider string) (Target, string) {
-	if c.Provider == avoidProvider {
+func (cat *Catalog) match(c Candidate, cons Constraints) (Target, string) {
+	if c.Provider == cons.Avoid {
 		return Target{}, "es el proveedor que hay que evitar"
+	}
+	for _, tool := range cons.Requires {
+		if !slices.Contains(cons.ProviderTools[c.Provider], tool) {
+			return Target{}, "el proveedor no tiene " + tool
+		}
 	}
 	i := slices.IndexFunc(cat.Providers, func(p Provider) bool { return p.ID == c.Provider })
 	if i < 0 {

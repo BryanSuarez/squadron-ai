@@ -1,0 +1,276 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"os"
+	"path"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	squadron "github.com/BryanSuarez/squadron-ai"
+	"github.com/BryanSuarez/squadron-ai/internal/brief"
+	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/models"
+	"github.com/BryanSuarez/squadron-ai/internal/result"
+)
+
+// errReported indica que el comando ya imprimió su error como JSON.
+var errReported = errors.New("reportado")
+
+// readInput lee un archivo, o stdin si la ruta es "-".
+func readInput(stdin io.Reader, p string) ([]byte, error) {
+	if p == "-" {
+		return io.ReadAll(stdin)
+	}
+	return os.ReadFile(p)
+}
+
+func resolveRole(c *config.Config, name string, r config.Role, avoid string, catalog []byte) (models.Resolution, error) {
+	if r.CrossProvider && avoid == "" {
+		return models.Resolution{}, fmt.Errorf("%w: el rol %q es de revisión cruzada: indica -avoid con el proveedor que escribió el código", errUsage, name)
+	}
+	cat, err := models.ParseCatalog(catalog)
+	if err != nil {
+		return models.Resolution{}, err
+	}
+	_, candidates, _ := c.Role(name)
+	res, err := cat.Resolve(candidates, c.Constraints(r, avoid))
+	if err != nil {
+		reasons := make([]string, len(res.Skipped))
+		for i, s := range res.Skipped {
+			reasons[i] = s.Candidate + ": " + s.Reason
+		}
+		return res, fmt.Errorf("rol %q: %w (%s)", name, err, strings.Join(reasons, "; "))
+	}
+	return res, nil
+}
+
+func library() (brief.Library, error) {
+	home, err := config.Home()
+	if err != nil {
+		return brief.Library{}, err
+	}
+	return brief.Library{Files: squadron.Files, Overrides: filepath.Join(home, "roles")}, nil
+}
+
+func (a app) rolesList(args []string) error {
+	fs := flags("roles list")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	lib, err := library()
+	if err != nil {
+		return err
+	}
+	type row struct {
+		Name          string   `json:"name"`
+		Description   string   `json:"description"`
+		Profile       string   `json:"profile"`
+		Kind          string   `json:"kind"`
+		CrossProvider bool     `json:"crossProvider,omitempty"`
+		Requires      []string `json:"requires,omitempty"`
+		HasPrompt     bool     `json:"hasPrompt"`
+	}
+	var rows []row
+	for _, name := range slices.Sorted(maps.Keys(c.Roles)) {
+		r := c.Roles[name]
+		_, err := lib.RolePrompt(name)
+		rows = append(rows, row{name, r.Description, r.Profile, r.Kind, r.CrossProvider, r.Requires, err == nil})
+	}
+	return a.print(rows)
+}
+
+// delegate arma todo lo que delegate_task necesita: el agente correcto, su
+// aislamiento y el encargo completo.
+func (a app) delegate(ctx context.Context, args []string) error {
+	fs := flags("delegate")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	dbPath := fs.String("db", "", "ruta de la base")
+	role := fs.String("role", "", "rol de la squad")
+	taskID := fs.Int64("task", 0, "tarea de sq")
+	avoid := fs.String("avoid", "", "proveedor a evitar")
+	catalogPath := fs.String("catalog", "", "JSON de orchestrator_capabilities")
+	contextPath := fs.String("context", "", "contexto para el agente; - = stdin")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "role", "catalog"); err != nil {
+		return err
+	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	r, _, err := c.Role(*role)
+	if err != nil {
+		return err
+	}
+	catalog, err := os.ReadFile(*catalogPath)
+	if err != nil {
+		return err
+	}
+	res, err := resolveRole(c, *role, r, *avoid, catalog)
+	if err != nil {
+		return err
+	}
+
+	in := brief.Input{RoleName: *role, Role: r}
+	if *contextPath != "" {
+		data, err := readInput(a.stdin, *contextPath)
+		if err != nil {
+			return err
+		}
+		in.Context = string(data)
+	}
+	title := "sq · " + *role
+	if *taskID != 0 {
+		s, err := openStore(ctx, *dbPath)
+		if err != nil {
+			return err
+		}
+		defer s.Close()
+		t, err := s.Task(ctx, *taskID)
+		if err != nil {
+			return err
+		}
+		in.Task = &t
+		title += " · " + t.Ref
+	}
+	lib, err := library()
+	if err != nil {
+		return err
+	}
+	text, err := lib.Compose(in)
+	if err != nil {
+		return err
+	}
+
+	type delegateTask struct {
+		Title     string        `json:"title"`
+		Role      string        `json:"role"`
+		Isolation string        `json:"isolation"`
+		Target    models.Target `json:"target"`
+		Task      string        `json:"task"`
+	}
+	return a.print(struct {
+		SquadRole string        `json:"squadRole"`
+		Delegate  delegateTask  `json:"delegate"`
+		Skipped   []models.Skip `json:"skipped,omitempty"`
+	}{
+		SquadRole: *role,
+		Delegate:  delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},
+		Skipped:   res.Skipped,
+	})
+}
+
+func (a app) resultCheck(args []string) error {
+	fs := flags("result check")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	role := fs.String("role", "", "rol que respondió")
+	input := fs.String("input", "-", "respuesta del agente; - = stdin")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "role"); err != nil {
+		return err
+	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	r, _, err := c.Role(*role)
+	if err != nil {
+		return err
+	}
+	text, err := readInput(a.stdin, *input)
+	if err != nil {
+		return err
+	}
+	roleExists := func(name string) bool { _, ok := c.Roles[name]; return ok }
+	res, err := result.Parse(string(text), r.Kind, roleExists)
+	if err != nil {
+		if perr := a.print(map[string]any{"valid": false, "errors": strings.Split(err.Error(), "\n")}); perr != nil {
+			return perr
+		}
+		return errReported
+	}
+	out := map[string]any{"valid": true, "result": res}
+	if res.Plan != nil {
+		out["waves"], _ = res.Plan.Waves(roleExists) // ya validado
+	}
+	if r.Kind == "review" {
+		out["blockers"] = res.HasBlockers()
+	}
+	return a.print(out)
+}
+
+// skillsInstall copia las skills a Claude y Codex. Solo sobrescribe carpetas
+// que instaló sq (las marca con .squadron), salvo con -force.
+func (a app) skillsInstall(args []string) error {
+	flagSet := flags("skills install")
+	home, _ := os.UserHomeDir()
+	claudeDir := flagSet.String("claude-dir", filepath.Join(home, ".claude", "skills"), "skills de Claude; vacío = omitir")
+	codexDir := flagSet.String("codex-dir", filepath.Join(home, ".codex", "skills"), "skills de Codex; vacío = omitir")
+	force := flagSet.Bool("force", false, "sobrescribir aunque la carpeta no sea de sq")
+	if err := parse(flagSet, args); err != nil {
+		return err
+	}
+	names, err := fs.ReadDir(squadron.Files, "skills")
+	if err != nil {
+		return err
+	}
+	var installed []string
+	for _, dest := range []string{*claudeDir, *codexDir} {
+		if dest == "" {
+			continue
+		}
+		for _, entry := range names {
+			dir := filepath.Join(dest, entry.Name())
+			if err := installSkill(entry.Name(), dir, *force); err != nil {
+				return err
+			}
+			installed = append(installed, dir)
+		}
+	}
+	return a.print(map[string]any{"installed": installed})
+}
+
+const marker = ".squadron"
+
+func installSkill(name, dir string, force bool) error {
+	if _, err := os.Stat(dir); err == nil && !force {
+		if _, err := os.Stat(filepath.Join(dir, marker)); err != nil {
+			return fmt.Errorf("%s ya existe y no la instaló sq; usa -force para reemplazarla", dir)
+		}
+	}
+	root := path.Join("skills", name)
+	err := fs.WalkDir(squadron.Files, root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		target := filepath.Join(dir, filepath.FromSlash(strings.TrimPrefix(p, root)))
+		if d.IsDir() {
+			return os.MkdirAll(target, 0o755)
+		}
+		data, err := fs.ReadFile(squadron.Files, p)
+		if err != nil {
+			return err
+		}
+		return os.WriteFile(target, data, 0o644)
+	})
+	if err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, marker), []byte("instalada por sq skills install\n"), 0o644)
+}

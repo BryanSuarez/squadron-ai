@@ -9,7 +9,6 @@ import (
 	"flag"
 	"fmt"
 	"io"
-	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -37,6 +36,12 @@ Uso:
   sq task move -id N -to ESTADO [-note TEXTO]
   sq step add -task N -role R -provider P -model M -status ok|rejected|failed [-cost USD] [-duration 3m] [-summary TEXTO]
 
+  sq roles list                              el escuadrón y sus instrucciones
+  sq delegate -role R -catalog F [-task N] [-avoid P] [-context F|-]
+                                             encargo listo para delegate_task
+  sq result check -role R [-input F|-]       valida la respuesta de un agente
+  sq skills install [-claude-dir D] [-codex-dir D] [-force]
+
 Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
 `
 
@@ -56,6 +61,8 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 	case errors.Is(err, errUsage):
 		fmt.Fprintf(stderr, "sq: %v\n\n%s", err, usage)
 		return 2
+	case errors.Is(err, errReported):
+		return 1 // la salida JSON ya explica el problema
 	default:
 		fmt.Fprintf(stderr, "sq: %v\n", err)
 		return 1
@@ -98,6 +105,14 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.taskMove(ctx, rest)
 	case "step add":
 		return a.stepAdd(ctx, rest)
+	case "roles list":
+		return a.rolesList(rest)
+	case "delegate":
+		return a.delegate(ctx, rest)
+	case "result check":
+		return a.resultCheck(rest)
+	case "skills install":
+		return a.skillsInstall(rest)
 	}
 	return fmt.Errorf("%w: comando %q desconocido", errUsage, cmd)
 }
@@ -196,33 +211,17 @@ func (a app) modelsResolve(args []string) error {
 	if err != nil {
 		return err
 	}
-	r, candidates, err := c.Role(*role)
+	r, _, err := c.Role(*role)
 	if err != nil {
 		return err
 	}
-	if r.CrossProvider && *avoid == "" {
-		return fmt.Errorf("%w: el rol %q es de revisión cruzada: indica -avoid con el proveedor que escribió el código", errUsage, *role)
-	}
-	var data []byte
-	if *catalogPath == "-" {
-		data, err = io.ReadAll(a.stdin)
-	} else {
-		data, err = os.ReadFile(*catalogPath)
-	}
+	data, err := readInput(a.stdin, *catalogPath)
 	if err != nil {
 		return err
 	}
-	cat, err := models.ParseCatalog(data)
+	res, err := resolveRole(c, *role, r, *avoid, data)
 	if err != nil {
 		return err
-	}
-	res, err := cat.Resolve(candidates, *avoid)
-	if err != nil {
-		reasons := make([]string, len(res.Skipped))
-		for i, s := range res.Skipped {
-			reasons[i] = s.Candidate + ": " + s.Reason
-		}
-		return fmt.Errorf("rol %q: %w (%s)", *role, err, strings.Join(reasons, "; "))
 	}
 	return a.print(struct {
 		Role    string        `json:"role"`
