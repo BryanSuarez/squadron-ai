@@ -457,6 +457,14 @@ review:
 	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
 
 	t.Setenv("SQ_TEST_BOT_TOKEN", "")
+	// -dry-run cuenta qué haría sin proponer nada.
+	dry := e.ok("", "pr", "merge", "-task", "1", "-dry-run")
+	if dry["needs"] != "merge" || dry["proposalId"] != nil {
+		t.Fatalf("dry-run = %v", dry)
+	}
+	if st := e.ok("", "gate", "status", "-task", "1"); len(st["status"].(map[string]any)) != 0 {
+		t.Fatalf("el dry-run no propone compuertas: %v", st)
+	}
 	merge := e.ok("", "pr", "merge", "-task", "1")
 	if merge["needs"] != "merge" || !strings.Contains(fmt.Sprint(merge["why"]), "saldría a tu nombre") || e.gh.called("pr merge") {
 		t.Fatalf("sin bot = %v", merge)
@@ -466,5 +474,26 @@ review:
 	merge = e.ok("", "pr", "merge", "-task", "1")
 	if merge["merged"] != true || merge["approvedByHuman"] != false || merge["identity"] != "bot" {
 		t.Fatalf("con bot = %v", merge)
+	}
+}
+
+// Un revisor que nunca dio veredicto no traba la ronda: si con su encargo
+// pendiente no queda otra familia, sq lo ignora y lo dice.
+func TestPRStalePendingAssignmentDoesNotBlock(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	briefs := filepath.Join(t.TempDir(), "briefs")
+	hub := "../models/testdata/capabilities_hub.json"
+	delegate := func() map[string]any {
+		t.Helper()
+		return e.ok("", "delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", hub, "-brief-dir", briefs)
+	}
+	delegate() // codexHub: queda bloqueado y nunca responde
+	second := delegate()["assignment"].(map[string]any)
+	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(second["id"]))
+
+	third := delegate()
+	if third["family"] != "codex" || third["note"] == nil {
+		t.Fatalf("tercer revisor = %v", third)
 	}
 }

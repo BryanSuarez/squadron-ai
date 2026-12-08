@@ -89,9 +89,15 @@ func RoundFor(all []Verdict, headSHA string) Round {
 		r.Number = last + 1
 		return r
 	}
+	// Un veredicto de antes de la versión 5 no tiene familia: su lado es su
+	// instancia, y codexHub junto a codex parecerían dos lados. Si la ronda
+	// ya tiene veredictos con familia, los viejos no cuentan.
+	withFamily := slices.ContainsFunc(all, func(v Verdict) bool {
+		return v.Round == r.Number && v.HeadSHA == headSHA && v.Family != ""
+	})
 	latest := map[string]Verdict{}
 	for _, v := range all {
-		if v.Round == r.Number && v.HeadSHA == headSHA {
+		if v.Round == r.Number && v.HeadSHA == headSHA && (v.Family != "" || !withFamily) {
 			latest[v.Side()] = v
 		}
 	}

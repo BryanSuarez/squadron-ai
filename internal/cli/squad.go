@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -68,58 +69,110 @@ func splitList(s string) []string {
 	return out
 }
 
+// avoidance es a qué familias de proveedor no se le puede encargar un rol.
+type avoidance struct {
+	Avoid []string
+	// Fallback: en un PR, las familias a evitar sin contar los encargos
+	// pendientes; se usa si con ellos no queda ningún candidato (un revisor
+	// que quedó bloqueado no debe trabar la ronda).
+	Fallback []string
+	// Hint dice qué hacer si con Avoid no queda ningún candidato.
+	Hint string
+}
+
 // crossAvoid decide qué familias de proveedor evita un rol en una tarea.
 //
 // En una tarea propia, un rol cross_provider con checks evita siempre las
-// familias que hicieron los encargos de esos roles, además de las que pida el
-// tech lead: no depende de que recuerde quién escribió qué.
+// familias que hicieron los encargos de esos roles (o solo los de reviews),
+// además de las que pida el tech lead: no depende de que recuerde quién
+// escribió qué.
 //
 // En la revisión de un PR, si el tech lead no indica -avoid, se evitan las
 // familias que ya revisaron ese commit o tienen un encargo pendiente sobre
 // él, así el segundo revisor sale de la otra familia. Un -avoid explícito
 // manda: la ronda igual exige dos familias para cerrar.
-func crossAvoid(ctx context.Context, s *store.Store, roleName string, r config.Role, t *store.Task, pr *github.PR, explicit []string) ([]string, error) {
+func crossAvoid(ctx context.Context, s *store.Store, roleName string, r config.Role, t *store.Task, pr *github.PR, explicit []string, reviews []int64) (avoidance, error) {
 	switch {
 	case t == nil:
-		return explicit, nil
+		return avoidance{Avoid: explicit}, nil
 	case pr != nil:
 		if len(explicit) > 0 {
-			return explicit, nil
+			return avoidance{Avoid: explicit}, nil
 		}
 		verdicts, err := s.Verdicts(ctx, t.ID)
 		if err != nil {
-			return nil, err
+			return avoidance{}, err
 		}
 		pending, err := s.PendingFamilies(ctx, t.ID, pr.HeadSHA)
 		if err != nil {
-			return nil, err
+			return avoidance{}, err
 		}
-		out := pending
+		var reviewed []string
 		for _, v := range review.RoundFor(verdicts, pr.HeadSHA).Verdicts {
-			if !slices.Contains(out, v.Side()) {
-				out = append(out, v.Side())
+			if !slices.Contains(reviewed, v.Side()) {
+				reviewed = append(reviewed, v.Side())
 			}
 		}
-		slices.Sort(out)
-		return out, nil
-	case t.Kind == task.KindIssue && r.CrossProvider && len(r.Checks) > 0:
-		authors, err := s.Families(ctx, t.ID, r.Checks)
-		if err != nil {
-			return nil, err
-		}
-		if len(authors) == 0 && len(explicit) == 0 {
-			return nil, fmt.Errorf("%w: el rol %q revisa el trabajo de %s y ninguno tiene encargos en %s: indica -avoid con el proveedor que lo hizo",
-				errUsage, roleName, strings.Join(r.Checks, ", "), t.Ref)
-		}
-		out := slices.Clone(explicit)
-		for _, f := range authors {
+		out := slices.Clone(reviewed)
+		for _, f := range pending {
 			if !slices.Contains(out, f) {
 				out = append(out, f)
 			}
 		}
-		return out, nil
+		slices.Sort(out)
+		slices.Sort(reviewed)
+		av := avoidance{Avoid: out}
+		if len(out) > len(reviewed) {
+			av.Fallback = reviewed
+		}
+		return av, nil
+	case t.Kind == task.KindIssue && r.CrossProvider && len(r.Checks) > 0:
+		all, err := s.Delegations(ctx, t.ID)
+		if err != nil {
+			return avoidance{}, err
+		}
+		authors := slices.DeleteFunc(all, func(d store.Delegation) bool { return !slices.Contains(r.Checks, d.Role) })
+		if len(reviews) > 0 {
+			var picked []store.Delegation
+			for _, id := range reviews {
+				i := slices.IndexFunc(authors, func(d store.Delegation) bool { return d.ID == id })
+				if i < 0 {
+					return avoidance{}, fmt.Errorf("%w: el encargo %d no es de %s en %s", errUsage, id, strings.Join(r.Checks, ", "), t.Ref)
+				}
+				picked = append(picked, authors[i])
+			}
+			authors = picked
+		}
+		if len(authors) == 0 && len(explicit) == 0 {
+			return avoidance{}, fmt.Errorf("%w: el rol %q revisa el trabajo de %s y ninguno tiene encargos en %s: indica -avoid con el proveedor que lo hizo",
+				errUsage, roleName, strings.Join(r.Checks, ", "), t.Ref)
+		}
+		av := avoidance{Avoid: slices.Clone(explicit)}
+		var listed []string
+		for _, d := range authors {
+			if !slices.Contains(av.Avoid, d.Family) {
+				av.Avoid = append(av.Avoid, d.Family)
+			}
+			listed = append(listed, fmt.Sprintf("#%d %s en %s", d.ID, d.Role, d.Family))
+		}
+		av.Hint = "los encargos que revisa este rol (" + strings.Join(listed, ", ") + ") no dejan otra familia libre: " +
+			"revisa por partes con -reviews <ids de encargo>, cada parte con una familia que no la escribió, o consulta al humano"
+		return av, nil
 	}
-	return explicit, nil
+	return avoidance{Avoid: explicit}, nil
+}
+
+// parseIDs lee una lista de ids separados por coma.
+func parseIDs(s string) ([]int64, error) {
+	var out []int64
+	for _, item := range splitList(s) {
+		id, err := strconv.ParseInt(item, 10, 64)
+		if err != nil || id <= 0 {
+			return nil, fmt.Errorf("%w: %q no es un id de encargo", errUsage, item)
+		}
+		out = append(out, id)
+	}
+	return out, nil
 }
 
 func library() (brief.Library, error) {
@@ -178,6 +231,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	contextPath := fs.String("context", "", "contexto para el agente; - = stdin")
 	briefDir := fs.String("brief-dir", "", "carpeta de los encargos (por defecto ~/.squadron/briefs)")
 	inline := fs.Bool("inline", false, "incluir el encargo completo en vez de un archivo")
+	reviewsFlag := fs.String("reviews", "", "ids de los encargos que revisa este rol, separados por coma (por defecto, todos los de sus checks)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -198,6 +252,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	}
 
 	in := brief.Input{RoleName: *role, Role: r}
+	budgetWarning := ""
 	title := "sq · " + *role
 	var s *store.Store
 	if *taskID != 0 {
@@ -217,7 +272,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		if err := gate.CheckDelegation(c, t.Kind, t.Type, *role, r, st); err != nil {
 			return fmt.Errorf("tarea %s: %w", t.Ref, err)
 		}
-		if err := checkBudget(ctx, c, s, t); err != nil {
+		if budgetWarning, err = checkBudget(ctx, c, s, t); err != nil {
 			return fmt.Errorf("tarea %s: %w", t.Ref, err)
 		}
 		in.Task = &t
@@ -237,7 +292,11 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		}
 		pr = &sp.PR
 	}
-	avoided, err := crossAvoid(ctx, s, *role, r, in.Task, pr, splitList(*avoid))
+	reviews, err := parseIDs(*reviewsFlag)
+	if err != nil {
+		return err
+	}
+	av, err := crossAvoid(ctx, s, *role, r, in.Task, pr, splitList(*avoid), reviews)
 	if err != nil {
 		return err
 	}
@@ -246,7 +305,17 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	avoided, note := av.Avoid, ""
 	res, err := resolveRole(c, *role, r, avoided, *effort, catalog)
+	if errors.Is(err, models.ErrNoCandidate) && av.Fallback != nil {
+		if res, err = resolveRole(c, *role, r, av.Fallback, *effort, catalog); err == nil {
+			avoided = av.Fallback
+			note = "con los encargos pendientes no quedaba otra familia: se ignoraron los que no tienen veredicto"
+		}
+	}
+	if errors.Is(err, models.ErrNoCandidate) && av.Hint != "" {
+		err = fmt.Errorf("%w; %s", err, av.Hint)
+	}
 	if err != nil {
 		return err
 	}
@@ -285,11 +354,14 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		}
 		text = pointer(in, briefPath)
 	}
+	var delegationID int64
 	if in.Task != nil {
-		if _, err := s.AddDelegation(ctx, store.Delegation{TaskID: in.Task.ID, Role: *role,
-			Provider: res.Target.ProviderInstanceID, Family: res.Family, Model: res.Target.Model}); err != nil {
+		d, err := s.AddDelegation(ctx, store.Delegation{TaskID: in.Task.ID, Role: *role,
+			Provider: res.Target.ProviderInstanceID, Family: res.Family, Model: res.Target.Model})
+		if err != nil {
 			return err
 		}
+		delegationID = d.ID
 	}
 
 	type delegateTask struct {
@@ -300,21 +372,27 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		Task      string        `json:"task"`
 	}
 	return a.print(struct {
-		SquadRole  string            `json:"squadRole"`
-		Family     string            `json:"family,omitempty"`
-		Avoided    []string          `json:"avoided,omitempty"`
-		BriefPath  string            `json:"briefPath,omitempty"`
-		Assignment *store.Assignment `json:"assignment,omitempty"`
-		Delegate   delegateTask      `json:"delegate"`
-		Skipped    []models.Skip     `json:"skipped,omitempty"`
+		SquadRole    string            `json:"squadRole"`
+		DelegationID int64             `json:"delegationId,omitempty"`
+		Family       string            `json:"family,omitempty"`
+		Avoided      []string          `json:"avoided,omitempty"`
+		Note         string            `json:"note,omitempty"`
+		Warning      string            `json:"warning,omitempty"`
+		BriefPath    string            `json:"briefPath,omitempty"`
+		Assignment   *store.Assignment `json:"assignment,omitempty"`
+		Delegate     delegateTask      `json:"delegate"`
+		Skipped      []models.Skip     `json:"skipped,omitempty"`
 	}{
-		SquadRole:  *role,
-		Family:     res.Family,
-		Avoided:    avoided,
-		BriefPath:  briefPath,
-		Assignment: assignment,
-		Delegate:   delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},
-		Skipped:    res.Skipped,
+		SquadRole:    *role,
+		DelegationID: delegationID,
+		Family:       res.Family,
+		Avoided:      avoided,
+		Note:         note,
+		Warning:      budgetWarning,
+		BriefPath:    briefPath,
+		Assignment:   assignment,
+		Delegate:     delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},
+		Skipped:      res.Skipped,
 	})
 }
 

@@ -181,5 +181,8 @@ apruebas cuando lo abras.
   saque de los revisores pedidos.
 - `sq` no distingue quién corre `sq gate approve`: la regla de citar al humano
   la cumple la skill.
+- La familia es el driver de T3, no el modelo: si agregas a un perfil un
+  candidato de opencode que corre un modelo de OpenAI, sq lo cuenta como otra
+  familia que codex.
 - Sin precios en `pricing` rige solo el tope en tokens
   (`policy.task_budget_tokens`); el de dólares no ve el consumo de los modelos.

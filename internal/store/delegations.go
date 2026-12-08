@@ -3,7 +3,6 @@ package store
 import (
 	"context"
 	"slices"
-	"strings"
 	"time"
 )
 
@@ -31,31 +30,24 @@ func (s *Store) AddDelegation(ctx context.Context, d Delegation) (Delegation, er
 	return d, err
 }
 
-// Families devuelve, ordenadas y sin repetir, las familias de proveedor que
-// recibieron encargos de esos roles en la tarea.
-func (s *Store) Families(ctx context.Context, taskID int64, roles []string) ([]string, error) {
-	if len(roles) == 0 {
-		return nil, nil
-	}
-	args := []any{taskID}
-	for _, r := range roles {
-		args = append(args, r)
-	}
+// Delegations devuelve los encargos de la tarea, en orden.
+func (s *Store) Delegations(ctx context.Context, taskID int64) ([]Delegation, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT DISTINCT family FROM delegations WHERE task_id = ? AND role IN (?`+strings.Repeat(", ?", len(roles)-1)+`)`, args...)
+		`SELECT id, task_id, role, provider, family, model, created_at FROM delegations WHERE task_id = ? ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	var out []string
+	var out []Delegation
 	for rows.Next() {
-		var f string
-		if err := rows.Scan(&f); err != nil {
+		var d Delegation
+		var at int64
+		if err := rows.Scan(&d.ID, &d.TaskID, &d.Role, &d.Provider, &d.Family, &d.Model, &at); err != nil {
 			return nil, err
 		}
-		out = append(out, f)
+		d.CreatedAt = time.UnixMilli(at)
+		out = append(out, d)
 	}
-	slices.Sort(out)
 	return out, rows.Err()
 }
 

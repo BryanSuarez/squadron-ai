@@ -56,7 +56,7 @@ Escribe un párrafo corto y concreto:
 2. Compuerta `plan` (`sq gate propose -gate plan`) si el nivel la exige o la política escala.
 3. Ejecuta las oleadas de `sq result check -role planner`: subtareas de una oleada en paralelo, cada una en su worktree.
 4. QA: corre tú lint y pruebas; `browser-qa` si hay interfaz.
-5. Revisión cruzada: `reviewer` sin `-avoid`. sq registra cada encargo y evita solo las familias que hicieron los de `developer`, `test-engineer` y `data-analyst` en esta tarea (lo ves en `avoided`). Si pasas `-avoid`, se suma a esas familias, nunca las reemplaza.
+5. Revisión cruzada: `reviewer` sin `-avoid`. sq registra cada encargo y evita solo las familias que hicieron los de `developer`, `test-engineer` y `data-analyst` en esta tarea (lo ves en `avoided`). Si pasas `-avoid`, se suma a esas familias, nunca las reemplaza. Cada `sq delegate` devuelve `delegationId`: si cada familia escribió una parte y sq dice que no queda familia libre, revisa por partes con `-reviews <ids>` (cada parte con la familia que no la escribió).
 6. PR con `documenter`; compuerta `delivery` si el nivel la exige.
 7. Despliegue: compuerta `deploy` y `sq policy check -action deploy -env X`.
 

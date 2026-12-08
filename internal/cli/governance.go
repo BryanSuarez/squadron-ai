@@ -211,23 +211,25 @@ func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, 
 
 // checkBudget frena una delegación cuando la tarea ya pasó su presupuesto.
 // Antes lee los registros de los agentes desde que se creó la tarea: el tope
-// se compara con lo gastado de verdad, no con el último sq usage scan.
-func checkBudget(ctx context.Context, c *config.Config, s *store.Store, t store.Task) error {
+// se compara con lo gastado de verdad, no con el último sq usage scan. Si esa
+// lectura falla, compara con lo último guardado y lo avisa en warning: un
+// registro ilegible no debe trabar a la squad.
+func checkBudget(ctx context.Context, c *config.Config, s *store.Store, t store.Task) (warning string, err error) {
 	if c.Policy.TaskBudgetTokens == 0 && c.Policy.TaskBudgetUSD == 0 {
-		return nil
+		return "", nil
 	}
 	if _, _, err := scanUsage(ctx, s, "", "", t.CreatedAt.Add(-time.Minute)); err != nil {
-		return fmt.Errorf("no se pudo leer el consumo de los agentes: %w", err)
+		warning = "no se pudo leer el consumo reciente de los agentes (" + err.Error() + "): el tope se comparó con el último sq usage scan"
 	}
 	spent, err := spend(ctx, c, s, t)
 	if err != nil {
-		return err
+		return warning, err
 	}
 	reasons := c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)
 	if len(reasons) == 0 {
-		return nil
+		return warning, nil
 	}
-	return fmt.Errorf("%s: muestra al humano lo gastado (sq task show) y pide más presupuesto con sq gate propose -gate budget; cada aprobación suma otro tope",
+	return warning, fmt.Errorf("%s: muestra al humano lo gastado (sq task show) y pide más presupuesto con sq gate propose -gate budget; cada aprobación suma otro tope",
 		strings.Join(reasons, "; "))
 }
 

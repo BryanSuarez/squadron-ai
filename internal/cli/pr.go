@@ -738,6 +738,9 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 				return err
 			}
 			return errReported
+		case *dryRun:
+			return a.print(map[string]any{"merged": false, "dryRun": true, "needs": gate.Merge, "why": human,
+				"proposal": proposal, "identity": identity})
 		default:
 			if d.Status != "pending" || d.Proposal != proposal {
 				if d.ProposalID, err = s.ProposeGate(ctx, t.ID, gate.Merge, proposal); err != nil {

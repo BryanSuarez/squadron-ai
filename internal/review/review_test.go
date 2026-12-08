@@ -47,8 +47,11 @@ func TestRoundFor(t *testing.T) {
 			family(verdict(1, "aaa", "codexHub", Approve, 1), "codex"),
 			family(verdict(1, "aaa", "claudeHub", Approve, 2), "claudeAgent")}, "aaa", 1, Approve, []string{"claudeHub", "codexHub"}},
 		{"un veredicto viejo sin familia vale por su proveedor", []Verdict{
-			verdict(1, "aaa", "codex", Approve, 1),
-			family(verdict(1, "aaa", "codexHub", Approve, 2), "codex")}, "aaa", 1, Pending, []string{"codexHub"}},
+			verdict(1, "aaa", "codex", Approve, 1), verdict(1, "aaa", "claudeAgent", Approve, 2)},
+			"aaa", 1, Approve, []string{"claudeAgent", "codex"}},
+		{"con veredictos nuevos, los viejos sin familia no cuentan", []Verdict{
+			verdict(1, "aaa", "codexHub", Approve, 1),
+			family(verdict(1, "aaa", "codex", Approve, 2), "codex")}, "aaa", 1, Pending, []string{"codex"}},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
