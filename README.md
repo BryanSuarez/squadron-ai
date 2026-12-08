@@ -219,6 +219,12 @@ del humano; `sq` no puede distinguir quién ejecutó el comando.
   (`sq skills install -only`), plantilla de PR y primera revisión IA en CI
   ([`templates/github`](templates/github)).
 
+**Robustez para cualquier squad (hecho):** familias de proveedor (el hub y tu
+cuenta son un mismo lado en la revisión cruzada), tope de gasto en tokens,
+revisión cruzada automática dentro de cada tarea, Linear directo con
+`sq linear`, aprobación en GitHub solo con cuenta de servicio o con tu
+autorización, `sq config init -teams` y base privada (permisos 600).
+
 Siguiente:
 
 3. Flujo de tareas de Linear hasta el PR.

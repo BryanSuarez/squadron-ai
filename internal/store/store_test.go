@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"os"
 	"path/filepath"
 	"testing"
 	"time"
@@ -100,5 +101,24 @@ func TestReopenKeepsData(t *testing.T) {
 	defer again.Close()
 	if got, err := again.Task(ctx, tk.ID); err != nil || got.Ref != "AI-1" {
 		t.Fatalf("got %+v, err = %v", got, err)
+	}
+}
+
+func TestOpenKeepsTheDatabasePrivate(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "sq.db")
+	if err := os.WriteFile(path, nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(context.Background(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if perm := info.Mode().Perm(); perm != 0o600 {
+		t.Fatalf("permisos = %04o, want 0600", perm)
 	}
 }

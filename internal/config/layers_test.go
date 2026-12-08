@@ -182,3 +182,32 @@ func TestUserTemplateRepeatsNothing(t *testing.T) {
 		t.Fatalf("la plantilla repite %v (err %v)", got, err)
 	}
 }
+
+func TestUserFileForASquad(t *testing.T) {
+	out, err := UserFile(squadron.DefaultConfig, []string{"TOK"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := LoadLayered(squadron.DefaultConfig, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(l.Review.IssueKeys, ",") != "TOK" || strings.Join(l.Linear.Teams, ",") != "TOK" {
+		t.Fatalf("issue_keys = %v, teams = %v", l.Review.IssueKeys, l.Linear.Teams)
+	}
+	if got, _ := Redundant(squadron.DefaultConfig, []byte(out)); len(got) != 0 {
+		t.Fatalf("repite %v", got)
+	}
+	// Las claves del equipo por defecto no se repiten en el archivo del dev.
+	same, err := UserFile(squadron.DefaultConfig, []string{"AI", "TOK", "SHA"})
+	if err != nil || strings.Contains(same, "\nreview:\n") || !strings.Contains(same, "teams: [AI, TOK, SHA]") {
+		t.Fatalf("repite los valores por defecto: %v\n%s", err, same)
+	}
+	if _, err := UserFile(squadron.DefaultConfig, []string{"tok"}); err == nil {
+		t.Fatal("una clave en minúsculas no es de Linear")
+	}
+}

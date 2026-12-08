@@ -7,6 +7,8 @@ import (
 	"io"
 	"os"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -215,7 +217,49 @@ version: 1
 #   mode: calibration
 #   issue_keys: [AI, TOK, SHA]
 
-# Precios en dólares por millón de tokens, para que el tope de gasto sea real.
+# Linear directo (sq linear): tu API key va en ~/.squadron/linear.key con
+# permisos 600, nunca en este archivo.
+# linear:
+#   sweep_states: [In Progress]
+#   teams: [AI]
+
+# Precios en dólares por millón de tokens, para que también cuente el tope en
+# dólares; el tope en tokens funciona sin precios.
 # pricing:
 #   claude-opus-5-5: {input: 0, cached: 0, output: 0}
 `
+
+var teamKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}$`)
+
+// UserFile arma el archivo inicial de un dev de una squad: con sus claves de
+// equipo de Linear, que sirven para encontrar la tarea de cada PR
+// (review.issue_keys) y para barrer sus tickets (linear.teams). Sin equipos
+// es UserTemplate.
+func UserFile(defaults []byte, teams []string) (string, error) {
+	if len(teams) == 0 {
+		return UserTemplate, nil
+	}
+	for _, t := range teams {
+		if !teamKeyRe.MatchString(t) {
+			return "", fmt.Errorf("%q no es una clave de equipo de Linear: van en mayúsculas, como AI o TOK", t)
+		}
+	}
+	list := "[" + strings.Join(teams, ", ") + "]"
+	out := UserTemplate + `
+# Tu squad: las claves de equipo de Linear.
+review:
+  issue_keys: ` + list + `
+linear:
+  teams: ` + list + `
+`
+	// Lo que coincide con los valores por defecto no se escribe: congelaría
+	// esos valores en el archivo del dev.
+	repeated, err := Redundant(defaults, []byte(out))
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(repeated, "review") || slices.Contains(repeated, "review.issue_keys") {
+		out = strings.Replace(out, "review:\n  issue_keys: "+list+"\n", "", 1)
+	}
+	return out, nil
+}

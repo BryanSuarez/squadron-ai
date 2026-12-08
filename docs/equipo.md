@@ -37,7 +37,7 @@ Codex y versión) y dice cómo arreglar lo que falte. Lo típico la primera vez:
 
 ```sh
 echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # y abre otra terminal
-sq config init        # crea ~/.squadron/squadron.yaml solo con lo personal
+sq config init -teams AI   # tu squadron.yaml, con las claves de equipo de Linear de tu squad
 sq skills install     # skills en ~/.claude/skills y ~/.codex/skills
 sq doctor             # → "ok": true
 sq pr sync            # tu cola de PRs: "queue" puede venir vacía
@@ -53,6 +53,22 @@ sobran: repetidas, no te llegan los cambios de las versiones nuevas.
 
 Si tienes el hub de Evaluar en T3 (`claudeHub`, `codexHub`), la squad lo usa
 primero; si no, usa tu cuenta personal. No hace falta configurarlo.
+
+### Para otra squad
+
+`sq` no trae nada atado a un equipo. Lo propio de cada squad va en el
+`squadron.yaml` de cada dev:
+
+| Qué | Dónde |
+|---|---|
+| Claves de equipo de Linear (`TOK-123`) | `sq config init -teams TOK` (o `review.issue_keys` y `linear.teams`) |
+| Dónde está conectado Linear | `provider_tools` (por defecto, en tu Codex personal) |
+| Instancias a preferir (hub propio) | `prefer_providers` |
+| Instrucciones de un rol | `~/.squadron/roles/<rol>.md`, sin recompilar |
+| Tope de gasto por tarea | `policy.task_budget_tokens` |
+
+Si varios devs de una squad quieren lo mismo, compartan un `squadron.yaml`
+corto con solo esas claves; nunca copien el ejemplo entero (`sq doctor` avisa).
 
 ### Tomar las mejoras
 

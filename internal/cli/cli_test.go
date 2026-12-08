@@ -373,3 +373,23 @@ func TestReviewerNeedsAuthorsOrAvoid(t *testing.T) {
 		t.Fatalf("con -avoid explícito sí: %s", r.stderr)
 	}
 }
+
+func TestConfigInitForASquad(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	if r := run(t, "", "config", "init", "-path", path, "-teams", "tok"); r.code != 2 {
+		t.Fatalf("clave inválida: code %d: %s", r.code, r.stderr)
+	}
+	if r := run(t, "", "config", "init", "-path", path, "-teams", "TOK, SHA"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "issue_keys: [TOK, SHA]") || !strings.Contains(string(data), "teams: [TOK, SHA]") {
+		t.Fatalf("archivo:\n%s", data)
+	}
+	if r := run(t, "", "config", "validate", "-config", path); r.code != 0 {
+		t.Fatalf("validate: %s", r.stderr)
+	}
+}

@@ -33,7 +33,7 @@ Uso:
   sq version
   sq doctor                                  revisa la instalación y dice cómo arreglarla
   sq update [-check]                         instala la última versión publicada
-  sq config init                             crea tu squadron.yaml (solo lo personal)
+  sq config init [-teams TOK,SHA]            crea tu squadron.yaml (solo lo personal y los equipos de tu squad)
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
@@ -271,8 +271,13 @@ func (a app) configValidate(args []string) error {
 func (a app) configInit(args []string) error {
 	fs := flags("config init")
 	dest := fs.String("path", "", "dónde crear squadron.yaml; vacío = ~/.squadron/squadron.yaml")
+	teams := fs.String("teams", "", "claves de equipo de Linear de tu squad, separadas por coma (TOK,SHA)")
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams))
+	if err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *dest == "" {
 		home, err := config.Home()
@@ -291,7 +296,7 @@ func (a app) configInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString(config.UserTemplate); err != nil {
+	if _, err := f.WriteString(content); err != nil {
 		f.Close()
 		return err
 	}

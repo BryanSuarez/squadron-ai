@@ -61,6 +61,16 @@ func Open(ctx context.Context, path string) (*Store, error) {
 		db.Close()
 		return nil, fmt.Errorf("migrar %s: %w", path, err)
 	}
+	// La base guarda tareas, citas del humano y revisiones: solo para el
+	// dueño. SQLite la crea con la umask; se cierra aunque ya existiera.
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if info, err := os.Stat(p); err == nil && info.Mode().Perm()&0o077 != 0 {
+			if err := os.Chmod(p, 0o600); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("dejar privada %s: %w", p, err)
+			}
+		}
+	}
 	return s, nil
 }
 
