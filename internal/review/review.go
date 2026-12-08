@@ -147,8 +147,11 @@ type Input struct {
 	// pedidos o un comentario aprobado). Hasta que suba otro, le toca a él.
 	Spoke   bool
 	CostUSD float64 // gasto acumulado de la tarea
-	Policy  policy.Policy
-	Review  config.Review
+	// Tokens nuevos acumulados y ampliaciones de presupuesto aprobadas.
+	Tokens       int64
+	BudgetGrants int
+	Policy       policy.Policy
+	Review       config.Review
 	// MergeGate: el nivel de autonomía de review exige que el humano apruebe
 	// cada merge.
 	MergeGate bool
@@ -174,6 +177,8 @@ func Risk(in Input) []string {
 		ChangedLines: in.PR.Lines(),
 		LinkedIssue:  in.Linked,
 		CostUSD:      in.CostUSD,
+		Tokens:       in.Tokens,
+		BudgetGrants: in.BudgetGrants,
 		ReviewRound:  in.Round.Number,
 		Disagreement: in.Round.Decision == Disagree,
 	})

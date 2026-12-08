@@ -42,7 +42,7 @@ Uso:
   sq task show -id N
   sq task classify -id N -type TIPO -note POR_QUE   tipo de entregable (report, code, bug…)
   sq task move -id N -to ESTADO [-note TEXTO]       respeta las compuertas
-  sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | publish | merge | deploy
+  sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | publish | merge | deploy | budget
   sq gate approve|reject -task N -gate G -quote "palabras del humano"
   sq gate status -task N
   sq usage scan [-since 48h]                 lee el consumo de Claude y Codex
@@ -372,9 +372,11 @@ func (a app) policyCheck(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if change.CostUSD, _, err = spend(ctx, c, s, t); err != nil {
+		spent, err := spend(ctx, c, s, t)
+		if err != nil {
 			return err
 		}
+		change.CostUSD, change.Tokens, change.BudgetGrants = spent.CostUSD, spent.Tokens, spent.Grants
 	}
 	return a.print(c.Policy.Evaluate(change))
 }
@@ -458,7 +460,7 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cost, unpriced, err := spend(ctx, c, s, t)
+	spent, err := spend(ctx, c, s, t)
 	if err != nil {
 		return err
 	}
@@ -470,8 +472,9 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": cost,
-		"unpricedModels": unpriced})
+	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": spent.CostUSD,
+		"unpricedModels": spent.Unpriced, "tokens": spent.Tokens, "budgetGrants": spent.Grants,
+		"overBudget": c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)})
 }
 
 // optionalConfig carga la configuración si existe. Los comandos que solo

@@ -108,3 +108,30 @@ func TestValidate(t *testing.T) {
 		t.Fatalf("tamaño en minúsculas debe ser válido: %v", err)
 	}
 }
+
+func TestOverBudget(t *testing.T) {
+	p := Policy{TaskBudgetTokens: 1000, TaskBudgetUSD: 5}
+	tests := []struct {
+		name   string
+		tokens int64
+		usd    float64
+		grants int
+		want   []string
+	}{
+		{name: "dentro del tope", tokens: 1000, usd: 5},
+		{name: "pasa en tokens", tokens: 1001, want: []string{"la tarea gastó 1001 tokens (tope 1000)"}},
+		{name: "cada ampliación suma otro tope", tokens: 1900, usd: 9, grants: 1},
+		{name: "pasa ambos topes ampliados", tokens: 2500, usd: 11, grants: 1,
+			want: []string{"la tarea gastó 2500 tokens (tope 2000)", "la tarea gastó US$11.00 (tope US$10.00)"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := p.OverBudget(tt.tokens, tt.usd, tt.grants); !reflect.DeepEqual(got, tt.want) {
+				t.Fatalf("OverBudget = %q, want %q", got, tt.want)
+			}
+		})
+	}
+	if got := (Policy{}).OverBudget(1<<40, 1e9, 0); got != nil {
+		t.Fatalf("sin topes no hay presupuesto que pasar: %q", got)
+	}
+}

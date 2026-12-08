@@ -267,3 +267,61 @@ func TestSkillsInstallRespectsForeignFolders(t *testing.T) {
 		t.Fatalf("code %d: %s", r.code, r.stderr)
 	}
 }
+
+// El tope en tokens frena las delegaciones de la tarea hasta que el humano
+// amplía el presupuesto. sq lee los registros de los agentes antes de decidir.
+func TestDelegateStopsOverBudget(t *testing.T) {
+	dir := t.TempDir()
+	db, briefs := filepath.Join(dir, "sq.db"), filepath.Join(dir, "briefs")
+	cfg := filepath.Join(dir, "squadron.yaml")
+	if err := os.WriteFile(cfg, []byte("version: 1\npolicy:\n  task_budget_tokens: 1000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sq := func(stdin string, args ...string) cmdResult {
+		t.Helper()
+		return run(t, stdin, append(args, "-config", cfg, "-db", db)...)
+	}
+	triage := []string{"delegate", "-role", "linear-ops", "-task", "1", "-catalog", "../models/testdata/capabilities.json", "-brief-dir", briefs}
+
+	if r := run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-611", "-title", "Spike"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	if r := sq("", triage...); r.code != 0 {
+		t.Fatalf("sin consumo la delegación pasa: %s", r.stderr)
+	}
+
+	// Un agente de la tarea gastó 1515 tokens nuevos (y 11000 de caché, que no cuentan).
+	logs := filepath.Join(os.Getenv("HOME"), ".claude", "projects", "presupuesto")
+	t.Cleanup(func() { os.RemoveAll(logs) })
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile("../usage/testdata/claude/proj/squad.jsonl")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(logs, "squad.jsonl"), data, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	r := sq("", triage...)
+	if r.code == 0 || !strings.Contains(r.stderr, "1515 tokens (tope 1000)") || !strings.Contains(r.stderr, "-gate budget") {
+		t.Fatalf("se esperaba el freno por presupuesto; code %d: %s", r.code, r.stderr)
+	}
+	if r := sq("", "task", "show", "-id", "1"); !strings.Contains(r.stdout, `"tokens": 1515`) || !strings.Contains(r.stdout, "tope 1000") {
+		t.Fatalf("task show debe mostrar el gasto y el tope: %s", r.stdout)
+	}
+	if r := sq("Van 1515 tokens; falta un informe.", "gate", "propose", "-task", "1", "-gate", "budget"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	if r := sq("", "gate", "approve", "-task", "1", "-gate", "budget", "-quote", "dale, un tope más"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	if r := sq("", triage...); r.code != 0 {
+		t.Fatalf("con una ampliación el tope es 2000: %s", r.stderr)
+	}
+	// Ampliar el presupuesto no es una corrección del trabajo: no mueve la confianza.
+	if r := sq("", "trust"); strings.Contains(r.stdout, `"decisions": 1`) {
+		t.Fatalf("la decisión de presupuesto no cuenta para trust: %s", r.stdout)
+	}
+}

@@ -148,18 +148,27 @@ func (s *Store) Gates(ctx context.Context, id int64) ([]GateEntry, error) {
 	return out, rows.Err()
 }
 
+// Approvals cuenta cuántas veces el humano aprobó una compuerta de la tarea.
+func (s *Store) Approvals(ctx context.Context, id int64, g gate.Gate) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM gates WHERE task_id = ? AND gate = ? AND status = 'approved'`, id, g).Scan(&n)
+	return n, err
+}
+
 // Decision es una aprobación o un rechazo del humano.
 type Decision struct {
 	TaskType string
 	Approved bool
 }
 
-// Decisions devuelve todas las decisiones humanas, de la más antigua a la
-// más reciente, con el tipo de su tarea.
+// Decisions devuelve las decisiones humanas sobre el trabajo de la squad, de
+// la más antigua a la más reciente, con el tipo de su tarea. Las de
+// presupuesto no cuentan: hablan de cuánto gastar, no de la calidad.
 func (s *Store) Decisions(ctx context.Context) ([]Decision, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT t.type, g.status FROM gates g JOIN tasks t ON t.id = g.task_id
-		 WHERE g.status IN ('approved', 'rejected') ORDER BY g.id`)
+		 WHERE g.status IN ('approved', 'rejected') AND g.gate != ? ORDER BY g.id`, gate.Budget)
 	if err != nil {
 		return nil, err
 	}

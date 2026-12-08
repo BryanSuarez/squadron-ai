@@ -150,6 +150,9 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		if err := gate.CheckDelegation(c, t.Kind, t.Type, *role, r, st); err != nil {
 			return fmt.Errorf("tarea %s: %w", t.Ref, err)
 		}
+		if err := checkBudget(ctx, c, s, t); err != nil {
+			return fmt.Errorf("tarea %s: %w", t.Ref, err)
+		}
 		in.Task = &t
 		title += " · " + t.Ref
 	}

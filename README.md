@@ -70,6 +70,11 @@ entornos protegidos, planes de tareas grandes, cambios irreversibles, rutas
 sensibles (migraciones, infra, secretos), PRs muy grandes o sin tarea, gasto
 sobre el tope, demasiadas rondas de revisión o desacuerdo entre revisores.
 
+El tope de gasto se mide en tokens (`policy.task_budget_tokens`, 2 M por
+tarea por defecto) y no necesita precios. `sq delegate` lee los registros de
+los agentes antes de cada encargo y, si la tarea pasó el tope, no delega más
+hasta que apruebes la compuerta `budget`; cada aprobación suma otro tope.
+
 ```sh
 sq policy check -action merge -issue AI-12 -lines 120 -files src/a.go,db/migrations/002.sql
 # → {"escalate": true, "reasons": ["toca rutas sensibles: db/migrations/002.sql"]}
@@ -197,7 +202,8 @@ del humano; `sq` no puede distinguir quién ejecutó el comando.
   revisión cruzada.
 - **Modo calibración**: cada revisión te llega como borrador y se publica solo
   el texto que apruebes (compuerta `publish`).
-- **Costo real** con `pricing`, para que el tope de gasto valga; **métricas**
+- **Tope de gasto en tokens** que frena `sq delegate` sin necesidad de
+  precios; con `pricing`, también en dólares. **Métricas**
   (`sq pr metrics`) de cuánto te libera la squad.
 - **Kit para el equipo**: `preparar-pr` instalable en cada repo
   (`sq skills install -only`), plantilla de PR y primera revisión IA en CI

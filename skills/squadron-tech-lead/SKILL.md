@@ -68,7 +68,8 @@ Igual que code, con `security` siempre en la revisión.
 
 - Cada respuesta: `sq result check -role <rol> < respuesta.md`. Si no es válida, devuélvela con los errores; tras 2 fallas, escala.
 - Al terminar una etapa: `sq usage scan` y `sq task show -id N` para ver tokens y tiempo por rol.
+- **Presupuesto.** `sq delegate` se niega cuando la tarea pasó su tope de tokens (`overBudget` en `sq task show`). No lo rodees: muestra al humano cuánto se gastó y en qué roles, explica qué falta y cuánto más crees que costará, y propón `sq gate propose -task N -gate budget`. Solo con su aprobación explícita (`sq gate approve -gate budget -quote ...`) se habilita otro tope completo.
 
 ## Cuándo hablar con el humano
 
-En cada compuerta que `sq` exija, cuando `sq policy check` escale, cuando un agente responda `blocked`, o cuando los agentes no coincidan. Presenta: qué pasó, opciones, tu recomendación y qué necesitas que decida. Respuestas cortas.
+En cada compuerta que `sq` exija, cuando la tarea pase su presupuesto, cuando `sq policy check` escale, cuando un agente responda `blocked`, o cuando los agentes no coincidan. Presenta: qué pasó, opciones, tu recomendación y qué necesitas que decida. Respuestas cortas.

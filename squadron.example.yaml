@@ -193,6 +193,13 @@ policy:
     - "**/secrets/**"
     - ".github/workflows/**"
   max_changed_lines: 800
+  # Tope de tokens nuevos por tarea, sumando todos sus agentes: entrada sin
+  # caché más salida (la lectura de caché no cuenta). sq delegate lee los
+  # registros de los agentes y no delega más si la tarea lo pasó: hace falta
+  # que el humano apruebe la compuerta budget, y cada aprobación suma otro
+  # tope. Como referencia, un spike grande (AI-611) gastó ~1 M.
+  task_budget_tokens: 2000000
+  # Tope en dólares: solo cuenta los modelos con precio en pricing.
   task_budget_usd: 5
   max_review_rounds: 3
   plan_approval_sizes: [L, XL]
@@ -215,10 +222,10 @@ review:
   bot_token_env: ""
   max_comments: 25
 
-# Precios en dólares por millón de tokens, para que el tope de gasto
-# (policy.task_budget_usd) sea real. sq no trae precios: cópialos de la página
-# oficial de cada proveedor. Un modelo sin precio no suma y sq lo avisa en
-# unpricedModels.
+# Precios en dólares por millón de tokens, para que el tope en dólares
+# (policy.task_budget_usd) cuente. Sin precios rige solo el tope en tokens.
+# sq no trae precios: cópialos de la página oficial de cada proveedor. Un
+# modelo sin precio no suma y sq lo avisa en unpricedModels.
 pricing: {}
 #  claude-opus-5-5: {input: 0, cached: 0, output: 0}
 #  gpt-6.2-sol:     {input: 0, cached: 0, output: 0}

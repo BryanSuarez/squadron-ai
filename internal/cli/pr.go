@@ -55,19 +55,21 @@ func prInput(ctx context.Context, c *config.Config, s *store.Store, t store.Task
 	if err != nil {
 		return review.Input{}, err
 	}
-	cost, _, err := spend(ctx, c, s, t)
+	spent, err := spend(ctx, c, s, t)
 	if err != nil {
 		return review.Input{}, err
 	}
 	return review.Input{
-		PR:        sp.PR,
-		Linked:    sp.Linked,
-		Round:     review.RoundFor(verdicts, sp.PR.HeadSHA),
-		Spoke:     spoke,
-		CostUSD:   cost,
-		Policy:    c.Policy,
-		Review:    c.Review,
-		MergeGate: slices.Contains(gate.ForType(c, t.Kind, t.Type), gate.Merge),
+		PR:           sp.PR,
+		Linked:       sp.Linked,
+		Round:        review.RoundFor(verdicts, sp.PR.HeadSHA),
+		Spoke:        spoke,
+		CostUSD:      spent.CostUSD,
+		Tokens:       spent.Tokens,
+		BudgetGrants: spent.Grants,
+		Policy:       c.Policy,
+		Review:       c.Review,
+		MergeGate:    slices.Contains(gate.ForType(c, t.Kind, t.Type), gate.Merge),
 	}, nil
 }
 
@@ -880,29 +882,41 @@ func (a app) prMetrics(ctx context.Context, args []string) error {
 	return a.print(out)
 }
 
-// spend es lo gastado por una tarea: los pasos con costo declarado más el
-// consumo leído de los registros, valorizado con pricing. unpriced lista
-// los modelos sin precio, que no suman.
-func spend(ctx context.Context, c *config.Config, s *store.Store, t store.Task) (float64, []string, error) {
-	total, err := s.TaskCost(ctx, t.ID)
-	if err != nil {
-		return 0, nil, err
+// taskSpend es lo que lleva gastado una tarea.
+type taskSpend struct {
+	CostUSD  float64  // pasos declarados más el consumo de los modelos con precio
+	Tokens   int64    // tokens nuevos de todos sus agentes (entrada sin caché más salida)
+	Unpriced []string // modelos sin precio en pricing: no suman a CostUSD
+	Grants   int      // ampliaciones de presupuesto que aprobó el humano
+}
+
+// spend suma lo que lleva gastado la tarea según la base. Para incluir lo que
+// los agentes gastaron desde el último sq usage scan, llama antes a
+// refreshUsage.
+func spend(ctx context.Context, c *config.Config, s *store.Store, t store.Task) (taskSpend, error) {
+	var out taskSpend
+	var err error
+	if out.CostUSD, err = s.TaskCost(ctx, t.ID); err != nil {
+		return out, err
+	}
+	if out.Grants, err = s.Approvals(ctx, t.ID, gate.Budget); err != nil {
+		return out, err
 	}
 	rows, err := s.Usage(ctx, t.Ref)
 	if err != nil {
-		return 0, nil, err
+		return out, err
 	}
-	var unpriced []string
 	for _, r := range rows {
+		out.Tokens += r.InputTokens + r.OutputTokens
 		cost, ok := c.Cost(r.Model, r.InputTokens, r.CachedTokens, r.OutputTokens)
 		if !ok {
-			if !slices.Contains(unpriced, r.Model) {
-				unpriced = append(unpriced, r.Model)
+			if !slices.Contains(out.Unpriced, r.Model) {
+				out.Unpriced = append(out.Unpriced, r.Model)
 			}
 			continue
 		}
-		total += cost
+		out.CostUSD += cost
 	}
-	slices.SortFunc(unpriced, cmp.Compare)
-	return total, unpriced, nil
+	slices.SortFunc(out.Unpriced, cmp.Compare)
+	return out, nil
 }
