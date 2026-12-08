@@ -98,6 +98,9 @@ type Role struct {
 	Kind string `yaml:"kind"`
 	// CrossProvider: corre en un proveedor distinto al que escribió el código.
 	CrossProvider bool `yaml:"cross_provider"`
+	// Checks son los roles cuyo trabajo revisa un rol cross_provider. En una
+	// tarea propia, sq evita solo las familias que hicieron esos encargos.
+	Checks []string `yaml:"checks"`
 	// Requires son herramientas que el proveedor debe tener.
 	Requires []string `yaml:"requires"`
 }
@@ -171,6 +174,14 @@ func (c *Config) Validate() error {
 				errs = append(errs, fmt.Errorf("rol %q: ningún proveedor de provider_tools tiene %q", name, tool))
 			}
 		}
+		if len(r.Checks) > 0 && !r.CrossProvider {
+			errs = append(errs, fmt.Errorf("rol %q: checks solo sirve con cross_provider: true", name))
+		}
+		for _, checked := range r.Checks {
+			if _, ok := c.Roles[checked]; !ok {
+				errs = append(errs, fmt.Errorf("rol %q: checks nombra el rol %q, que no existe", name, checked))
+			}
+		}
 	}
 	for _, name := range c.TriageRoles {
 		if _, ok := c.Roles[name]; !ok {
@@ -235,7 +246,7 @@ func (c *Config) offers(tool string) bool {
 }
 
 // Constraints arma las restricciones de modelo de un rol.
-func (c *Config) Constraints(r Role, avoid, effort string) models.Constraints {
+func (c *Config) Constraints(r Role, avoid []string, effort string) models.Constraints {
 	return models.Constraints{Avoid: avoid, Prefer: c.PreferProviders, Effort: effort, Requires: r.Requires, ProviderTools: c.ProviderTools}
 }
 

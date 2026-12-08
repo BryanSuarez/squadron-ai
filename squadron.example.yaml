@@ -41,7 +41,8 @@ provider_tools:
   codex: [linear]
 
 # El escuadrón. `kind` es el rol que recibe delegate_task en T3.
-# `cross_provider: true` obliga a usar un proveedor distinto al que escribió.
+# `cross_provider: true` obliga a usar un proveedor distinto al que escribió;
+# con `checks`, sq sabe solo de quién: los roles cuyo trabajo revisa.
 # Las instrucciones de cada rol están en roles/<rol>.md; para cambiarlas sin
 # recompilar, crea ~/.squadron/roles/<rol>.md.
 roles:
@@ -94,6 +95,8 @@ roles:
     profile: review
     kind: review
     cross_provider: true
+    # sq evita solo las familias que hicieron estos encargos en la tarea.
+    checks: [developer, test-engineer, data-analyst]
   security:
     description: Revisa autenticación, secretos, inyecciones y datos personales.
     profile: review

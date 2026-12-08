@@ -294,7 +294,7 @@ func (a app) modelsResolve(args []string) error {
 	fs := flags("models resolve")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
 	role := fs.String("role", "", "rol de la squad")
-	avoid := fs.String("avoid", "", "proveedor a evitar (el que escribió el código): instancia o driver; se evita toda su familia")
+	avoid := fs.String("avoid", "", "proveedores a evitar (los que escribieron), separados por coma: instancia o driver; se evita toda su familia")
 	catalogPath := fs.String("catalog", "-", "JSON de orchestrator_capabilities; - = stdin")
 	if err := parse(fs, args); err != nil {
 		return err
@@ -314,7 +314,7 @@ func (a app) modelsResolve(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := resolveRole(c, *role, r, *avoid, "", data)
+	res, err := resolveRole(c, *role, r, splitList(*avoid), "", data)
 	if err != nil {
 		return err
 	}

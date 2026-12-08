@@ -119,10 +119,10 @@ var effortOptionIDs = []string{"effort", "reasoningEffort"}
 
 // Constraints filtra los candidatos de un perfil.
 type Constraints struct {
-	// Avoid descarta una familia de proveedor: así un revisor nunca es de la
-	// misma familia que escribió el código. Acepta una instancia (codexHub) o
-	// un driver (codex): las dos descartan todas las instancias de codex.
-	Avoid string
+	// Avoid descarta familias de proveedor: así un revisor nunca es de la
+	// misma familia que escribió el código. Acepta instancias (codexHub) o
+	// drivers (codex): los dos descartan todas las instancias de codex.
+	Avoid []string
 	// Prefer ordena las instancias cuando un candidato nombra un driver: las
 	// de esta lista van primero y en este orden; después, la instancia que se
 	// llama igual que el driver, y al final las demás.
@@ -139,6 +139,10 @@ type Constraints struct {
 // Resolve devuelve el primer candidato disponible que cumple las restricciones.
 func (cat *Catalog) Resolve(candidates []string, cons Constraints) (Resolution, error) {
 	var res Resolution
+	avoid := make([]string, 0, len(cons.Avoid))
+	for _, a := range cons.Avoid {
+		avoid = append(avoid, cat.Family(a))
+	}
 	for _, raw := range candidates {
 		c, err := ParseCandidate(raw)
 		if err != nil {
@@ -150,14 +154,14 @@ func (cat *Catalog) Resolve(candidates []string, cons Constraints) (Resolution, 
 		instances := cat.instances(c.Provider, cons.Prefer)
 		if len(instances) == 0 {
 			reason := "proveedor no configurado en T3"
-			if cat.Family(c.Provider) == cat.Family(cons.Avoid) {
+			if slices.Contains(avoid, cat.Family(c.Provider)) {
 				reason = "es la familia de proveedor que hay que evitar"
 			}
 			res.Skipped = append(res.Skipped, Skip{Candidate: raw, Reason: reason})
 			continue
 		}
 		for _, p := range instances {
-			target, reason := cat.match(p, c, cons)
+			target, reason := cat.match(p, c, cons, avoid)
 			if reason != "" {
 				if len(instances) > 1 || p.ID != c.Provider {
 					reason = p.ID + ": " + reason
@@ -210,8 +214,8 @@ func (cat *Catalog) instances(name string, prefer []string) []Provider {
 	return out
 }
 
-func (cat *Catalog) match(p Provider, c Candidate, cons Constraints) (Target, string) {
-	if cons.Avoid != "" && cat.Family(p.ID) == cat.Family(cons.Avoid) {
+func (cat *Catalog) match(p Provider, c Candidate, cons Constraints, avoid []string) (Target, string) {
+	if slices.Contains(avoid, cat.Family(p.ID)) {
 		return Target{}, "es la familia de proveedor que hay que evitar"
 	}
 	for _, tool := range cons.Requires {

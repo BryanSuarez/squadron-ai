@@ -42,7 +42,7 @@ Escribe un párrafo corto y concreto:
 ### report (spike, investigación, informe)
 
 1. `data-analyst` (o el especialista que corresponda) produce las cifras y el borrador.
-2. `reviewer` en el otro proveedor verifica las cifras con sus propias consultas.
+2. `reviewer` verifica las cifras con sus propias consultas; sq lo manda solo a otra familia que la de `data-analyst`.
 3. `documenter` pule el informe si hace falta.
 4. Entrega: compuerta `delivery` si el nivel la exige, luego `linear-ops` publica el enlace.
 
@@ -56,7 +56,7 @@ Escribe un párrafo corto y concreto:
 2. Compuerta `plan` (`sq gate propose -gate plan`) si el nivel la exige o la política escala.
 3. Ejecuta las oleadas de `sq result check -role planner`: subtareas de una oleada en paralelo, cada una en su worktree.
 4. QA: corre tú lint y pruebas; `browser-qa` si hay interfaz.
-5. Revisión cruzada: `reviewer` con `-avoid` del proveedor que escribió.
+5. Revisión cruzada: `reviewer` sin `-avoid`. sq registra cada encargo y evita solo las familias que hicieron los de `developer`, `test-engineer` y `data-analyst` en esta tarea (lo ves en `avoided`). Si pasas `-avoid`, se suma a esas familias, nunca las reemplaza.
 6. PR con `documenter`; compuerta `delivery` si el nivel la exige.
 7. Despliegue: compuerta `deploy` y `sq policy check -action deploy -env X`.
 

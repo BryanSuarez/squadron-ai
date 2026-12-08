@@ -31,7 +31,7 @@ Los PRs con el mismo `group` son una misma feature repartida en varios repos: re
 1. `sq pr show -task N > pr.json`: trae el commit (`pr.headSha`), la tarea de Linear (`linkedIssue`), los archivos y la ronda. En la ronda 2 o posterior, `round.verdicts` vacío y `actions` muestran qué se pidió antes: el revisor debe verificar que se corrigió.
 2. Si hay `linkedIssue`, pide a `linear-ops` la tarea y sus criterios de aceptación, y súmalos al contexto.
 3. Primer revisor: `sq delegate -role team-pr-reviewer -task N -catalog $CATALOG -context pr.json`. La salida trae `assignment`: el encargo que fija proveedor, modelo y commit. Pasa `delegate` a `delegate_task` en modo async y anota `assignment.id`.
-4. Segundo revisor: igual, con `-avoid <assignment.provider del primero>`. sq evita toda su familia (el Codex del hub y el personal son la misma). Pueden correr en paralelo.
+4. Segundo revisor: el mismo comando, sin `-avoid`. sq evita las familias que ya revisaron este commit o tienen un encargo pendiente sobre él (el Codex del hub y el personal son la misma), así que sale de la otra; lo ves en `avoided`. Pueden correr en paralelo. Usa `-avoid` solo si un encargo quedó colgado y quieres forzar la familia: la ronda igual exige dos familias para cerrar.
 5. Registra cada respuesta tal cual contra su encargo: `sq pr verdict -assignment <id> < respuesta.md`. sq toma el proveedor y el commit del encargo; si el autor empujó mientras se revisaba, lo rechaza y hay que delegar de nuevo. Si `valid: false`, devuélvesela al revisor con los errores; si `recorded: false` (el revisor quedó bloqueado), resuelve el bloqueo o escala.
 6. La salida trae el nuevo `assessment.next`: sigue con ese paso.
 

@@ -80,7 +80,7 @@ func TestResolve(t *testing.T) {
 		{
 			name:        "revisor cruzado evita al proveedor que escribió",
 			candidates:  []string{"codex/gpt-6.2-sol@high", "claudeAgent/claude-opus-5-5@high"},
-			cons:        Constraints{Avoid: "codex"},
+			cons:        Constraints{Avoid: []string{"codex"}},
 			want:        Target{ProviderInstanceID: "claudeAgent", Model: "claude-opus-5-5", Options: []Option{{ID: "effort", Value: "high"}}},
 			wantSkipped: 1,
 		},
@@ -171,13 +171,13 @@ func TestResolveFamilies(t *testing.T) {
 		{
 			name:       "evitar el hub de Codex evita también la cuenta personal",
 			candidates: []string{"codex/gpt-6.2-sol@high", "claudeAgent/claude-opus-5-5@high"},
-			cons:       Constraints{Avoid: "codexHub", Prefer: hub},
+			cons:       Constraints{Avoid: []string{"codexHub"}, Prefer: hub},
 			want:       "claudeHub", wantFamily: "claudeAgent",
 		},
 		{
 			name:       "evitar por driver descarta todas sus instancias",
 			candidates: []string{"claudeAgent/claude-opus-5-5@high", "codex/gpt-6.2-sol@high"},
-			cons:       Constraints{Avoid: "claudeAgent", Prefer: hub},
+			cons:       Constraints{Avoid: []string{"claudeAgent"}, Prefer: hub},
 			want:       "codexHub", wantFamily: "codex",
 		},
 		{
@@ -189,7 +189,7 @@ func TestResolveFamilies(t *testing.T) {
 		{
 			name:       "otro driver es otra familia aunque sirva el mismo modelo",
 			candidates: []string{"opencodeHub/gpt-6.2-sol"},
-			cons:       Constraints{Avoid: "codex"},
+			cons:       Constraints{Avoid: []string{"codex"}},
 			want:       "opencodeHub", wantFamily: "opencode",
 		},
 		{

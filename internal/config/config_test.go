@@ -125,11 +125,33 @@ func TestPreferProvidersAreValidated(t *testing.T) {
 		t.Fatal(err)
 	}
 	role, _, _ := c.Role("tech-lead")
-	if got := c.Constraints(role, "", "").Prefer; len(got) != 2 || got[0] != "claudeHub" {
+	if got := c.Constraints(role, nil, "").Prefer; len(got) != 2 || got[0] != "claudeHub" {
 		t.Fatalf("Prefer = %v", got)
 	}
 	_, err = Parse([]byte(valid + "prefer_providers: [claudeHub, \"\", claudeHub]\n"))
 	for _, want := range []string{"instancia vacía", `"claudeHub" está repetida`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("falta %q en: %v", want, err)
+		}
+	}
+}
+
+func TestChecksNeedCrossProviderAndRealRoles(t *testing.T) {
+	extra := `roles:
+  plain:
+    description: x
+    profile: reasoning-high
+    kind: review
+    checks: [tech-lead]
+  cross:
+    description: x
+    profile: reasoning-high
+    kind: review
+    cross_provider: true
+    checks: [nadie]
+`
+	_, err := Parse([]byte(strings.Replace(valid, "roles:\n", extra, 1)))
+	for _, want := range []string{`rol "plain": checks solo sirve con cross_provider`, `rol "cross": checks nombra el rol "nadie"`} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("falta %q en: %v", want, err)
 		}

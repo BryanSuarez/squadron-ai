@@ -203,6 +203,25 @@ func TestDelegationFollowsTheGates(t *testing.T) {
 		t.Fatalf("inline/effort: %s", r.stdout)
 	}
 
+	// El revisor evita solo la familia que escribió el código (developer cayó
+	// en codex), sin que el tech lead se lo diga. Lo que pida de más se suma:
+	// evitar también claudeAgent no deja a nadie.
+	reviewer := []string{"delegate", "-role", "reviewer", "-task", "1", "-catalog", catalog, "-brief-dir", briefs}
+	r = mustOK(sq("", reviewer...))
+	var rev struct {
+		Avoided  []string
+		Delegate struct {
+			Target struct{ ProviderInstanceID string }
+		}
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &rev); err != nil {
+		t.Fatal(err)
+	}
+	if rev.Delegate.Target.ProviderInstanceID != "claudeAgent" || strings.Join(rev.Avoided, ",") != "codex" {
+		t.Fatalf("revisor = %+v", rev)
+	}
+	mustFail(sq("", append(reviewer, "-avoid", "claudeAgent")...), "ningún candidato")
+
 	// El historial de decisiones alimenta la confianza: hubo un rechazo en code.
 	r = mustOK(sq("", "trust"))
 	if !strings.Contains(r.stdout, `"taskType": "code"`) || !strings.Contains(r.stdout, `"rejections": 1`) {
@@ -323,5 +342,34 @@ func TestDelegateStopsOverBudget(t *testing.T) {
 	// Ampliar el presupuesto no es una corrección del trabajo: no mueve la confianza.
 	if r := sq("", "trust"); strings.Contains(r.stdout, `"decisions": 1`) {
 		t.Fatalf("la decisión de presupuesto no cuenta para trust: %s", r.stdout)
+	}
+}
+
+// Sin encargos de los roles que revisa, el revisor no sabe a quién evitar.
+func TestReviewerNeedsAuthorsOrAvoid(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "sq.db")
+	sq := func(stdin string, args ...string) cmdResult {
+		t.Helper()
+		return run(t, stdin, append(args, "-config", exampleConfig, "-db", db)...)
+	}
+	if r := run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-90", "-title", "Informe"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if r := sq("", "task", "classify", "-id", "1", "-type", "report", "-note", "spike"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if r := sq("Informe de retención.", "gate", "propose", "-task", "1", "-gate", "understanding"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if r := sq("", "gate", "approve", "-task", "1", "-gate", "understanding", "-quote", "sí"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	reviewer := []string{"delegate", "-role", "reviewer", "-task", "1", "-catalog", "../models/testdata/capabilities.json", "-brief-dir", filepath.Join(dir, "briefs")}
+	if r := sq("", reviewer...); r.code == 0 || !strings.Contains(r.stderr, "ninguno tiene encargos en AI-90") {
+		t.Fatalf("se esperaba pedir -avoid; code %d: %s", r.code, r.stderr)
+	}
+	if r := sq("", append(reviewer, "-avoid", "codex")...); r.code != 0 {
+		t.Fatalf("con -avoid explícito sí: %s", r.stderr)
 	}
 }

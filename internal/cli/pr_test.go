@@ -143,10 +143,16 @@ func TestPRReviewCrossesFamiliesNotInstances(t *testing.T) {
 	if a1["provider"] != "codexHub" || a1["family"] != "codex" || out1["family"] != "codex" {
 		t.Fatalf("primer revisor = %v (familia %v)", a1, out1["family"])
 	}
-	// Evitar codexHub evita también la cuenta personal de Codex.
-	_, a2 := delegate("-avoid", "codexHub")
-	if a2["provider"] != "claudeHub" || a2["family"] != "claudeAgent" {
-		t.Fatalf("segundo revisor = %v", a2)
+	// Sin -avoid, el segundo revisor sale solo de la otra familia: la del
+	// primero tiene un encargo pendiente sobre este commit.
+	out2, a2 := delegate()
+	if a2["provider"] != "claudeHub" || a2["family"] != "claudeAgent" || fmt.Sprint(out2["avoided"]) != "[codex]" {
+		t.Fatalf("segundo revisor = %v (evitó %v)", a2, out2["avoided"])
+	}
+	// Un -avoid explícito manda, y evitar codexHub evita también la cuenta
+	// personal de Codex.
+	if _, a3 := delegate("-avoid", "codexHub"); a3["provider"] != "claudeHub" {
+		t.Fatalf("con -avoid codexHub = %v", a3)
 	}
 
 	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a1["id"]))

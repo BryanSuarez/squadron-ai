@@ -51,6 +51,11 @@ sq models resolve -role developer < catalogo.json
 sq models resolve -role reviewer -avoid codexHub < catalogo.json
 ```
 
+Dentro de una tarea no hace falta `-avoid`: `sq delegate` registra a quién
+encargó cada rol, y el `reviewer` evita solo las familias que hicieron los
+encargos de los roles que revisa (`checks`). En los PRs del equipo, el segundo
+revisor sale solo de la familia que no revisó todavía.
+
 ### El escuadrón
 
 | Área | Roles |
