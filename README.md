@@ -35,13 +35,20 @@ modelo. Cada perfil es una lista de candidatos en orden; `sq` usa el primero
 que T3 tenga habilitado. Agregar un proveedor = habilitarlo en T3 + una línea
 en `squadron.yaml`.
 
+Un candidato nombra un **driver** de T3 (`claudeAgent`, `codex`), no una
+cuenta: vale para tu cuenta personal y para el hub, así que el mismo archivo
+sirve en la máquina de cada dev. `prefer_providers` decide qué instancia va
+primero (por defecto el hub: `claudeHub`, `codexHub`). Para fijar una
+instancia, escribe su nombre (`claudeHub/claude-opus-5-5`).
+
 ```sh
 # El tech lead le pasa a sq el catálogo de orchestrator_capabilities de T3
 sq models resolve -role developer < catalogo.json
-# → {"target": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", ...}}
+# → {"target": {"providerInstanceId": "codexHub", "model": "gpt-6.2-sol", ...}, "family": "codex"}
 
-# Revisión cruzada: nunca el mismo proveedor que escribió el código
-sq models resolve -role reviewer -avoid codex < catalogo.json
+# Revisión cruzada: nunca la misma familia que escribió el código. Evitar
+# codexHub evita también tu Codex personal.
+sq models resolve -role reviewer -avoid codexHub < catalogo.json
 ```
 
 ### El escuadrón

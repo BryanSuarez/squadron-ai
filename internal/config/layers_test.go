@@ -138,3 +138,47 @@ func TestMergeRejectsMergeKeys(t *testing.T) {
 		t.Fatalf("<< no puede perder su valor en silencio; err = %v", err)
 	}
 }
+
+func TestRedundant(t *testing.T) {
+	defaults := []byte(`version: 1
+profiles:
+  fast: [codex/gpt-6.2-astra@low]
+  code: [codex/gpt-6.2-sol@medium]
+review:
+  mode: calibration
+  issue_keys: [AI, TOK]
+pricing: {}
+`)
+	tests := []struct {
+		name string
+		user string
+		want []string
+	}{
+		{"solo comentarios", "# nada\n", nil},
+		{"version no cuenta", "version: 1\n", nil},
+		{"lo personal no se marca", "version: 1\nreview:\n  mode: publish\n", nil},
+		{"una clave repetida dentro de una sección", "review:\n  mode: calibration\n  issue_keys: [AI]\n", []string{"review.mode"}},
+		{"una sección repetida entera se nombra una vez", "profiles:\n  fast: [codex/gpt-6.2-astra@low]\n  code: [codex/gpt-6.2-sol@medium]\n", []string{"profiles"}},
+		{"una copia completa del ejemplo", string(defaults), []string{"profiles", "review", "pricing"}},
+		{"una lista con otro orden no es la misma", "review:\n  issue_keys: [TOK, AI]\n", nil},
+		{"una clave nueva no es repetida", "prefer_providers: [claudeHub]\n", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redundant(defaults, []byte(tt.user))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUserTemplateRepeatsNothing(t *testing.T) {
+	got, err := Redundant(squadron.DefaultConfig, []byte(UserTemplate))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("la plantilla repite %v (err %v)", got, err)
+	}
+}

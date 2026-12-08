@@ -1,0 +1,45 @@
+{
+  "providers": [
+    {
+      "providerInstanceId": "claudeAgent",
+      "driverKind": "claudeAgent",
+      "models": [{"id": "claude-opus-5-5", "options": [{"id": "effort", "values": ["high", "xhigh"]}]}],
+      "canRunChildTask": true,
+      "constraints": []
+    },
+    {
+      "providerInstanceId": "codex",
+      "driverKind": "codex",
+      "models": [
+        {"id": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "values": ["high"]}]},
+        {"id": "gpt-6.2-astra", "options": [{"id": "reasoningEffort", "values": ["low"]}]}
+      ],
+      "canRunChildTask": true,
+      "constraints": []
+    },
+    {
+      "providerInstanceId": "claudeHub",
+      "driverKind": "claudeAgent",
+      "models": [{"id": "claude-opus-5-5", "options": [{"id": "effort", "values": ["high", "xhigh"]}]}],
+      "canRunChildTask": true,
+      "constraints": []
+    },
+    {
+      "providerInstanceId": "codexHub",
+      "driverKind": "codex",
+      "models": [
+        {"id": "gpt-6.2-sol", "options": [{"id": "reasoningEffort", "values": ["high"]}]},
+        {"id": "gpt-6.2-astra", "options": [{"id": "reasoningEffort", "values": ["low"]}]}
+      ],
+      "canRunChildTask": true,
+      "constraints": []
+    },
+    {
+      "providerInstanceId": "opencodeHub",
+      "driverKind": "opencode",
+      "models": [{"id": "gpt-6.2-sol"}],
+      "canRunChildTask": true,
+      "constraints": []
+    }
+  ]
+}

@@ -23,8 +23,12 @@ import (
 type Config struct {
 	Version  int                 `yaml:"version"`
 	Profiles map[string][]string `yaml:"profiles"`
-	// ProviderTools dice qué herramientas tiene cada proveedor, por ejemplo
-	// codex: [linear]. Los roles que las requieren solo corren ahí.
+	// PreferProviders son las instancias de T3 que se prueban primero cuando
+	// un candidato nombra un driver (claudeAgent, codex…), por ejemplo
+	// [claudeHub, codexHub] para usar el hub antes que la cuenta personal.
+	PreferProviders []string `yaml:"prefer_providers"`
+	// ProviderTools dice qué herramientas tiene cada instancia de T3, por
+	// ejemplo codex: [linear]. Los roles que las requieren solo corren ahí.
 	ProviderTools map[string][]string `yaml:"provider_tools"`
 	Roles         map[string]Role     `yaml:"roles"`
 	// TriageRoles pueden trabajar antes de que el humano apruebe el
@@ -143,6 +147,14 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	for i, p := range c.PreferProviders {
+		switch {
+		case p == "":
+			errs = append(errs, errors.New("prefer_providers: hay una instancia vacía"))
+		case slices.Contains(c.PreferProviders[:i], p):
+			errs = append(errs, fmt.Errorf("prefer_providers: %q está repetida", p))
+		}
+	}
 	if len(c.Roles) == 0 {
 		errs = append(errs, errors.New("no hay roles definidos"))
 	}
@@ -224,7 +236,7 @@ func (c *Config) offers(tool string) bool {
 
 // Constraints arma las restricciones de modelo de un rol.
 func (c *Config) Constraints(r Role, avoid, effort string) models.Constraints {
-	return models.Constraints{Avoid: avoid, Effort: effort, Requires: r.Requires, ProviderTools: c.ProviderTools}
+	return models.Constraints{Avoid: avoid, Prefer: c.PreferProviders, Effort: effort, Requires: r.Requires, ProviderTools: c.ProviderTools}
 }
 
 // TaskType devuelve un tipo de tarea por nombre.

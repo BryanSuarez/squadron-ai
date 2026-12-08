@@ -123,6 +123,39 @@ func (e prEnv) review(first, second string) {
 	e.ok(second, "pr", "verdict", "-assignment", fmt.Sprint(a2))
 }
 
+// Con el hub y la cuenta personal habilitados, el segundo revisor no puede
+// ser el mismo proveedor desde la otra cuenta: la revisión cruzada compara
+// familias, no instancias.
+func TestPRReviewCrossesFamiliesNotInstances(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	briefs := filepath.Join(t.TempDir(), "briefs")
+	hub := "../models/testdata/capabilities_hub.json"
+	delegate := func(avoid ...string) (map[string]any, map[string]any) {
+		t.Helper()
+		args := append([]string{"delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", hub, "-brief-dir", briefs}, avoid...)
+		out := e.ok("", args...)
+		return out, out["assignment"].(map[string]any)
+	}
+
+	// prefer_providers pone el hub primero.
+	out1, a1 := delegate()
+	if a1["provider"] != "codexHub" || a1["family"] != "codex" || out1["family"] != "codex" {
+		t.Fatalf("primer revisor = %v (familia %v)", a1, out1["family"])
+	}
+	// Evitar codexHub evita también la cuenta personal de Codex.
+	_, a2 := delegate("-avoid", "codexHub")
+	if a2["provider"] != "claudeHub" || a2["family"] != "claudeAgent" {
+		t.Fatalf("segundo revisor = %v", a2)
+	}
+
+	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a1["id"]))
+	v := e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a2["id"]))
+	if d := v["round"].(map[string]any)["decision"]; d != "approve" {
+		t.Fatalf("decision = %v, want approve", d)
+	}
+}
+
 func reviewerSays(verdict string, findings string) string {
 	return fmt.Sprintf("Revisé el diff.\n\n```json\n{\"status\":\"ok\",\"summary\":\"%s\",\"verdict\":%q,\"findings\":[%s]}\n```\n",
 		verdict, verdict, findings)

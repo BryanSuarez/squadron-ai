@@ -121,8 +121,29 @@ func configCheck(path string) Check {
 	c.Status, c.Detail = checkOK, strings.Join(l.Sources, " + ")
 	if len(l.Sources) == 1 {
 		c.Fix = "opcional: sq config init para tus prefijos de Linear y precios"
+		return c
 	}
+	user := l.Sources[len(l.Sources)-1]
+	data, err := os.ReadFile(user)
+	if err != nil {
+		return c // LoadLayered acaba de leerlo: si ahora falla, lo dirá el próximo comando
+	}
+	repeated, err := config.Redundant(squadron.DefaultConfig, data)
+	if err != nil || len(repeated) == 0 {
+		return c
+	}
+	c.Status = checkWarn
+	c.Detail += "; repite los valores por defecto en: " + shortList(repeated, 6)
+	c.Fix = "borra esas claves de " + user + " y deja solo lo que cambiaste: repetidas congelan los valores de esta versión y no te llegan los cambios de las siguientes"
 	return c
+}
+
+// shortList une los primeros n nombres y dice cuántos más hay.
+func shortList(names []string, n int) string {
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s y %d más", strings.Join(names[:n], ", "), len(names)-n)
 }
 
 func dbCheck(path string) Check {

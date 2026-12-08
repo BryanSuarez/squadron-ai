@@ -11,7 +11,7 @@ lee los comandos y estándares del repo donde corre (`AGENTS.md`, `CLAUDE.md`,
 |---|---|---|
 | `gh` con sesión iniciada | Descargar `sq`, leer y revisar PRs | `gh auth status` |
 | Claude Code y Codex con el conector de Linear | Las skills leen la tarea de Linear | Pídele a cada uno que lea una tarea de Linear |
-| T3 Code con Claude y Codex habilitados | Delegar entre los dos proveedores (revisión de PRs y tareas) | Abrir T3 Code |
+| T3 Code con Claude y Codex habilitados (tu cuenta o el hub) | Delegar entre los dos proveedores (revisión de PRs y tareas) | Abrir T3 Code |
 
 No hace falta Go: `sq` se instala como binario. Si solo vas a usar
 `preparar-pr` en tus PRs, bastan Claude Code o Codex: esa skill no usa `sq`
@@ -48,7 +48,11 @@ Reinicia Claude Code, Codex y T3 Code para que vean las skills nuevas.
 Tu `squadron.yaml` guarda solo lo que cambias. Lo demás (roles, modelos,
 política, los prefijos de Linear del equipo y el modo calibración) viene
 dentro de `sq`. Tu estado queda en `~/.squadron/squadron.db`, solo en tu
-máquina.
+máquina. Si copiaste el ejemplo entero, `sq doctor` te avisa qué claves
+sobran: repetidas, no te llegan los cambios de las versiones nuevas.
+
+Si tienes el hub de Evaluar en T3 (`claudeHub`, `codexHub`), la squad lo usa
+primero; si no, usa tu cuenta personal. No hace falta configurarlo.
 
 ### Tomar las mejoras
 
@@ -61,7 +65,7 @@ tu configuración ni tu base.
 
 ### Desde el código (si vas a modificar `sq`)
 
-Con Go 1.21 o superior:
+Con Go 1.26.3 o superior (lo que pide `go.mod`):
 `git clone https://github.com/BryanSuarez/squadron-ai.git && cd squadron-ai && make install`.
 Queda en `$(go env GOPATH)/bin`; agrégalo al `PATH`. Para actualizar:
 `git pull && make install && sq skills install`. `make install` marca la

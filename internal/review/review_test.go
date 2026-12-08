@@ -40,6 +40,15 @@ func TestRoundFor(t *testing.T) {
 			verdict(1, "aaa", "codex", Approve, 3)), "aaa", 1, Disagree, []string{"claudeAgent", "codex"}},
 		{"dos veces el mismo proveedor no es revisión cruzada", []Verdict{
 			verdict(1, "aaa", "codex", Approve, 1), verdict(1, "aaa", "codex", Approve, 2)}, "aaa", 1, Pending, []string{"codex"}},
+		{"el hub y la cuenta personal de un proveedor son un solo lado", []Verdict{
+			family(verdict(1, "aaa", "codex", Approve, 1), "codex"),
+			family(verdict(1, "aaa", "codexHub", Approve, 2), "codex")}, "aaa", 1, Pending, []string{"codexHub"}},
+		{"dos familias distintas sí son revisión cruzada", []Verdict{
+			family(verdict(1, "aaa", "codexHub", Approve, 1), "codex"),
+			family(verdict(1, "aaa", "claudeHub", Approve, 2), "claudeAgent")}, "aaa", 1, Approve, []string{"claudeHub", "codexHub"}},
+		{"un veredicto viejo sin familia vale por su proveedor", []Verdict{
+			verdict(1, "aaa", "codex", Approve, 1),
+			family(verdict(1, "aaa", "codexHub", Approve, 2), "codex")}, "aaa", 1, Pending, []string{"codexHub"}},
 	}
 	for _, tt := range cases {
 		t.Run(tt.name, func(t *testing.T) {
@@ -239,4 +248,10 @@ func TestFindIssue(t *testing.T) {
 			}
 		})
 	}
+}
+
+// family le pone la familia de proveedor a un veredicto.
+func family(v Verdict, f string) Verdict {
+	v.Family = f
+	return v
 }

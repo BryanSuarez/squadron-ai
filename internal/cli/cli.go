@@ -294,7 +294,7 @@ func (a app) modelsResolve(args []string) error {
 	fs := flags("models resolve")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
 	role := fs.String("role", "", "rol de la squad")
-	avoid := fs.String("avoid", "", "proveedor a evitar (el que escribió el código)")
+	avoid := fs.String("avoid", "", "proveedor a evitar (el que escribió el código): instancia o driver; se evita toda su familia")
 	catalogPath := fs.String("catalog", "-", "JSON de orchestrator_capabilities; - = stdin")
 	if err := parse(fs, args); err != nil {
 		return err
@@ -322,8 +322,9 @@ func (a app) modelsResolve(args []string) error {
 		Role    string        `json:"role"`
 		Kind    string        `json:"kind"`
 		Target  models.Target `json:"target"`
+		Family  string        `json:"family,omitempty"`
 		Skipped []models.Skip `json:"skipped,omitempty"`
-	}{*role, r.Kind, res.Target, res.Skipped})
+	}{*role, r.Kind, res.Target, res.Family, res.Skipped})
 }
 
 func (a app) policyCheck(ctx context.Context, args []string) error {

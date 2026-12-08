@@ -15,6 +15,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	squadron "github.com/BryanSuarez/squadron-ai"
 )
 
 func runGH(t *testing.T, gh func(context.Context, []byte, []string, ...string) ([]byte, error), args ...string) cmdResult {
@@ -299,5 +301,27 @@ func TestUpdateToNewPath(t *testing.T) {
 	data, _ := os.ReadFile(target)
 	if r.code != 0 || string(data) != "nuevo" {
 		t.Fatalf("debe crear el destino ausente: code %d %s %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// Un squadron.yaml que copia el ejemplo funciona, pero congela los valores de
+// esta versión: doctor lo avisa sin fallar.
+func TestDoctorWarnsAboutRepeatedDefaults(t *testing.T) {
+	args := doctorEnv(t)
+	cfg := args[2]
+	if err := os.WriteFile(cfg, squadron.DefaultConfig, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gh := func(_ context.Context, _ []byte, _ []string, a ...string) ([]byte, error) {
+		if strings.Join(a, " ") == "auth status" {
+			return nil, nil
+		}
+		return []byte("v0.4.0\n"), nil
+	}
+	r := runGH(t, gh, args...)
+	ok, checks := checksByName(t, r.stdout)
+	c := checks["config"]
+	if r.code != 0 || !ok || c.Status != checkWarn || !strings.Contains(c.Detail, "profiles") || !strings.Contains(c.Fix, cfg) {
+		t.Fatalf("code %d, config = %+v", r.code, c)
 	}
 }

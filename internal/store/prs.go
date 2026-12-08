@@ -82,16 +82,16 @@ func (s *Store) AddVerdict(ctx context.Context, taskID int64, v review.Verdict) 
 	}
 	v.CreatedAt = time.UnixMilli(s.now().UnixMilli())
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO reviews (task_id, round, head_sha, provider, model, verdict, summary, findings, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		taskID, v.Round, v.HeadSHA, v.Provider, v.Model, v.Verdict, v.Summary, findings, v.CreatedAt.UnixMilli())
+		`INSERT INTO reviews (task_id, round, head_sha, provider, family, model, verdict, summary, findings, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		taskID, v.Round, v.HeadSHA, v.Provider, v.Family, v.Model, v.Verdict, v.Summary, findings, v.CreatedAt.UnixMilli())
 	return v, err
 }
 
 // Verdicts devuelve todos los veredictos de una tarea, en orden.
 func (s *Store) Verdicts(ctx context.Context, taskID int64) ([]review.Verdict, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT round, head_sha, provider, model, verdict, summary, findings, created_at
+		`SELECT round, head_sha, provider, family, model, verdict, summary, findings, created_at
 		 FROM reviews WHERE task_id = ? ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -102,7 +102,7 @@ func (s *Store) Verdicts(ctx context.Context, taskID int64) ([]review.Verdict, e
 		var v review.Verdict
 		var findings string
 		var at int64
-		if err := rows.Scan(&v.Round, &v.HeadSHA, &v.Provider, &v.Model, &v.Verdict, &v.Summary, &findings, &at); err != nil {
+		if err := rows.Scan(&v.Round, &v.HeadSHA, &v.Provider, &v.Family, &v.Model, &v.Verdict, &v.Summary, &findings, &at); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(findings), &v.Findings); err != nil {
@@ -221,9 +221,12 @@ func (s *Store) LatestGate(ctx context.Context, taskID int64, g gate.Gate) (Gate
 
 // Assignment es un encargo de revisión: quién revisa y qué commit.
 type Assignment struct {
-	ID        int64     `json:"id"`
-	TaskID    int64     `json:"taskId"`
-	Provider  string    `json:"provider"`
+	ID       int64  `json:"id"`
+	TaskID   int64  `json:"taskId"`
+	Provider string `json:"provider"`
+	// Family es el driver de T3 del revisor: la revisión cruzada compara
+	// familias. Vacío en encargos de antes de la versión 5 del esquema.
+	Family    string    `json:"family,omitempty"`
 	Model     string    `json:"model"`
 	HeadSHA   string    `json:"headSha"`
 	Used      bool      `json:"used"`
@@ -234,8 +237,8 @@ type Assignment struct {
 func (s *Store) AddAssignment(ctx context.Context, a Assignment) (Assignment, error) {
 	a.CreatedAt = time.UnixMilli(s.now().UnixMilli())
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO review_assignments (task_id, provider, model, head_sha, created_at) VALUES (?, ?, ?, ?, ?)`,
-		a.TaskID, a.Provider, a.Model, a.HeadSHA, a.CreatedAt.UnixMilli())
+		`INSERT INTO review_assignments (task_id, provider, family, model, head_sha, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+		a.TaskID, a.Provider, a.Family, a.Model, a.HeadSHA, a.CreatedAt.UnixMilli())
 	if err != nil {
 		return a, err
 	}
@@ -248,8 +251,8 @@ func (s *Store) Assignment(ctx context.Context, id int64) (Assignment, error) {
 	var a Assignment
 	var used, at int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, task_id, provider, model, head_sha, used_at, created_at FROM review_assignments WHERE id = ?`, id).
-		Scan(&a.ID, &a.TaskID, &a.Provider, &a.Model, &a.HeadSHA, &used, &at)
+		`SELECT id, task_id, provider, family, model, head_sha, used_at, created_at FROM review_assignments WHERE id = ?`, id).
+		Scan(&a.ID, &a.TaskID, &a.Provider, &a.Family, &a.Model, &a.HeadSHA, &used, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, fmt.Errorf("encargo de revisión %d: %w", id, ErrNotFound)
 	}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -124,6 +125,72 @@ func mergeNodes(base, override *yaml.Node, prefix string) error {
 		}
 	}
 	return nil
+}
+
+// Redundant devuelve las claves del archivo del usuario que repiten el valor
+// por defecto. Repetirlas no cambia nada hoy, pero congela ese valor: cuando
+// una versión nueva de sq cambia una lista (perfiles, rutas sensibles,
+// roles de un tipo de tarea), al dev no le llega. Una sección que se repite
+// entera se nombra una vez (roles), no clave por clave. version no cuenta:
+// el archivo la necesita.
+func Redundant(defaults, user []byte) ([]string, error) {
+	var b, u yaml.Node
+	if err := yaml.Unmarshal(defaults, &b); err != nil {
+		return nil, fmt.Errorf("valores por defecto: %w", err)
+	}
+	if err := yaml.Unmarshal(user, &u); err != nil {
+		return nil, err
+	}
+	if len(u.Content) == 0 || len(b.Content) == 0 ||
+		b.Content[0].Kind != yaml.MappingNode || u.Content[0].Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	var out []string
+	redundantNodes(b.Content[0], u.Content[0], "", &out)
+	return out, nil
+}
+
+// redundantNodes junta en out las claves de user que repiten las de base y
+// dice si todas lo hacen.
+func redundantNodes(base, user *yaml.Node, prefix string, out *[]string) bool {
+	all := true
+	for i := 0; i+1 < len(user.Content); i += 2 {
+		key, val := user.Content[i], user.Content[i+1]
+		name := prefix + key.Value
+		j := mapIndex(base, key.Value)
+		if name == "version" {
+			continue
+		}
+		if j < 0 {
+			all = false
+			continue
+		}
+		def := base.Content[j+1]
+		if def.Kind == yaml.MappingNode && val.Kind == yaml.MappingNode && len(val.Content) > 0 {
+			var inner []string
+			if redundantNodes(def, val, name+".", &inner) {
+				*out = append(*out, name)
+			} else {
+				*out = append(*out, inner...)
+				all = false
+			}
+			continue
+		}
+		if sameValue(def, val) {
+			*out = append(*out, name)
+		} else {
+			all = false
+		}
+	}
+	return all
+}
+
+func sameValue(a, b *yaml.Node) bool {
+	var x, y any
+	if a.Decode(&x) != nil || b.Decode(&y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
 }
 
 func mapIndex(m *yaml.Node, key string) int {

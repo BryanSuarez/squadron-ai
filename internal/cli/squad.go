@@ -105,7 +105,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	dbPath := fs.String("db", "", "ruta de la base")
 	role := fs.String("role", "", "rol de la squad")
 	taskID := fs.Int64("task", 0, "tarea de sq")
-	avoid := fs.String("avoid", "", "proveedor a evitar")
+	avoid := fs.String("avoid", "", "proveedor a evitar: instancia o driver; se evita toda su familia")
 	effort := fs.String("effort", "", "esfuerzo de razonamiento en lugar del del perfil")
 	catalogPath := fs.String("catalog", "", "JSON de orchestrator_capabilities")
 	contextPath := fs.String("context", "", "contexto para el agente; - = stdin")
@@ -181,7 +181,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 			return fmt.Errorf("%s ya no está abierto en GitHub", in.Task.Ref)
 		}
 		asg, err := s.AddAssignment(ctx, store.Assignment{TaskID: in.Task.ID,
-			Provider: res.Target.ProviderInstanceID, Model: res.Target.Model, HeadSHA: sp.PR.HeadSHA})
+			Provider: res.Target.ProviderInstanceID, Family: res.Family, Model: res.Target.Model, HeadSHA: sp.PR.HeadSHA})
 		if err != nil {
 			return err
 		}
@@ -216,12 +216,14 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	}
 	return a.print(struct {
 		SquadRole  string            `json:"squadRole"`
+		Family     string            `json:"family,omitempty"`
 		BriefPath  string            `json:"briefPath,omitempty"`
 		Assignment *store.Assignment `json:"assignment,omitempty"`
 		Delegate   delegateTask      `json:"delegate"`
 		Skipped    []models.Skip     `json:"skipped,omitempty"`
 	}{
 		SquadRole:  *role,
+		Family:     res.Family,
 		BriefPath:  briefPath,
 		Assignment: assignment,
 		Delegate:   delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},

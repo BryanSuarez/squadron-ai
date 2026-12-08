@@ -6,6 +6,11 @@ version: 1
 # Perfiles de modelo: candidatos en orden de preferencia, con la forma
 # proveedor/modelo@esfuerzo. Se usa el primero que T3 Code tenga habilitado.
 # Para sumar un proveedor nuevo: habilítalo en T3 y agrega su línea aquí.
+#
+# El proveedor es un driver de T3 (claudeAgent, codex…) y vale para todas sus
+# instancias: tu cuenta personal y el hub. Así el mismo archivo sirve en la
+# máquina de cada dev. Para fijar una instancia concreta, escribe su nombre
+# (claudeHub/claude-opus-5-5).
 profiles:
   reasoning-high:
     - claudeAgent/claude-opus-5-5@xhigh
@@ -23,8 +28,15 @@ profiles:
     - claudeAgent/claude-haiku-5-5@low
     - codex/gpt-6.2-astra@low
 
-# Herramientas de cada proveedor. Un rol con `requires` solo corre en un
-# proveedor que las tenga. Linear está conectado en Codex.
+# Instancias de T3 que se prueban primero cuando un perfil nombra un driver:
+# el hub de Evaluar antes que la cuenta personal. Si no tienes el hub, no
+# pasa nada: esas instancias no están en tu T3 y se usa la siguiente.
+# Para la revisión cruzada, la cuenta personal y el hub de un proveedor son
+# la misma familia: Codex nunca revisa lo que escribió Codex desde otra cuenta.
+prefer_providers: [claudeHub, codexHub]
+
+# Herramientas de cada instancia de T3. Un rol con `requires` solo corre en
+# una instancia que las tenga. Linear está conectado en tu Codex personal.
 provider_tools:
   codex: [linear]
 

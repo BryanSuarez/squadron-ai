@@ -118,3 +118,20 @@ task_types:
 		}
 	}
 }
+
+func TestPreferProvidersAreValidated(t *testing.T) {
+	c, err := Parse([]byte(valid + "prefer_providers: [claudeHub, codexHub]\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	role, _, _ := c.Role("tech-lead")
+	if got := c.Constraints(role, "", "").Prefer; len(got) != 2 || got[0] != "claudeHub" {
+		t.Fatalf("Prefer = %v", got)
+	}
+	_, err = Parse([]byte(valid + "prefer_providers: [claudeHub, \"\", claudeHub]\n"))
+	for _, want := range []string{"instancia vacía", `"claudeHub" está repetida`} {
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("falta %q en: %v", want, err)
+		}
+	}
+}

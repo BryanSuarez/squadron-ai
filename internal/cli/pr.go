@@ -475,7 +475,7 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	}
 	round := review.RoundFor(verdicts, asg.HeadSHA)
 	v, err := s.AddVerdict(ctx, t.ID, review.Verdict{
-		Round: round.Number, HeadSHA: asg.HeadSHA, Provider: asg.Provider, Model: asg.Model,
+		Round: round.Number, HeadSHA: asg.HeadSHA, Provider: asg.Provider, Family: asg.Family, Model: asg.Model,
 		Verdict: res.Verdict, Summary: res.Summary, Findings: res.Findings,
 	})
 	if err != nil {

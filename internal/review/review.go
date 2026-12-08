@@ -22,9 +22,12 @@ import (
 
 // Verdict es la revisión de un agente sobre un commit del PR.
 type Verdict struct {
-	Round     int              `json:"round"`
-	HeadSHA   string           `json:"headSha"`
-	Provider  string           `json:"provider"`
+	Round    int    `json:"round"`
+	HeadSHA  string `json:"headSha"`
+	Provider string `json:"provider"`
+	// Family es el driver de T3 del revisor (claudeAgent, codex…). Vacío en
+	// veredictos de antes de que sq la guardara: valen por su proveedor.
+	Family    string           `json:"family,omitempty"`
 	Model     string           `json:"model"`
 	Verdict   string           `json:"verdict"` // approve | request_changes
 	Summary   string           `json:"summary"`
@@ -33,6 +36,16 @@ type Verdict struct {
 }
 
 func (v Verdict) Reviewer() string { return v.Provider + "/" + v.Model }
+
+// Side es de qué lado de la revisión cruzada está el veredicto: su familia de
+// proveedor. La cuenta personal y el hub de un mismo proveedor son un solo
+// lado, así que no bastan para la revisión cruzada.
+func (v Verdict) Side() string {
+	if v.Family != "" {
+		return v.Family
+	}
+	return v.Provider
+}
 
 // Decisiones de una ronda.
 const (
@@ -63,7 +76,7 @@ func (r Round) Providers() []string {
 
 // RoundFor arma la ronda del commit headSHA. Si ya hay veredictos sobre ese
 // commit es esa ronda; si el autor subió cambios, es la siguiente. De cada
-// proveedor vale su último veredicto.
+// familia de proveedor vale su último veredicto.
 func RoundFor(all []Verdict, headSHA string) Round {
 	last, lastSHA := 0, ""
 	for _, v := range all {
@@ -79,7 +92,7 @@ func RoundFor(all []Verdict, headSHA string) Round {
 	latest := map[string]Verdict{}
 	for _, v := range all {
 		if v.Round == r.Number && v.HeadSHA == headSHA {
-			latest[v.Provider] = v
+			latest[v.Side()] = v
 		}
 	}
 	for _, p := range slices.Sorted(maps.Keys(latest)) {
@@ -92,8 +105,8 @@ func RoundFor(all []Verdict, headSHA string) Round {
 	return r
 }
 
-// decide exige dos proveedores distintos: quien escribe no se revisa solo, y
-// un solo modelo no basta para mergear.
+// decide exige dos familias de proveedor distintas: quien escribe no se
+// revisa solo, y un solo modelo no basta para mergear.
 func decide(vs []Verdict) string {
 	if len(vs) < 2 {
 		return Pending

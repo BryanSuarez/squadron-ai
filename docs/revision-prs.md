@@ -27,7 +27,7 @@ dev: preparar-pr ─► PR listo, con la tarea de Linear, pide revisión al tech
 |---|---|
 | Nada se publica, aprueba ni mergea sin pasar por `sq pr post` o `sq pr merge` | skill + rol |
 | Un veredicto solo cuenta contra un **encargo** que sq creó al delegar: proveedor, modelo y commit salen del encargo; un resultado sobre un commit viejo se rechaza | `prVerdict` |
-| Hacen falta veredictos de **dos proveedores distintos** sobre el **mismo commit** | `review.RoundFor` |
+| Hacen falta veredictos de **dos familias de proveedor distintas** sobre el **mismo commit**: tu Codex personal y el del hub cuentan como una sola | `review.RoundFor` |
 | Un commit nuevo abre otra ronda: una aprobación vieja no sirve para mergear | `review.MergeCheck` |
 | No se publica ni se mergea con checks en rojo o en curso, conflictos o en borrador | `review.Preconditions` |
 | Cada decisión del humano queda atada al id de la propuesta que vio; si cambió, se rechaza | `store.DecideGate` |
