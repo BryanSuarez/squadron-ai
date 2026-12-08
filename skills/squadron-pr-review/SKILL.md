@@ -44,7 +44,7 @@ Los PRs con el mismo `group` son una misma feature repartida en varios repos: re
 
 ## 4. Mergear (`next: merge`)
 
-`sq pr merge -task N` aprueba con la cuenta del humano y hace squash and merge sobre el commit revisado.
+`sq pr merge -task N` aprueba y hace squash and merge sobre el commit revisado, con la cuenta de servicio si hay (`identity: bot`) o con la del humano solo si él lo autorizó.
 
 - Si responde `needs: merge`, muéstrale `proposal` al humano, registra su respuesta con `sq gate approve|reject -task N -gate merge -proposal <proposalId> -quote "<sus palabras>"` y vuelve a correrlo. La aprobación vale solo para ese commit y esos veredictos.
 - Si responde `blockers`, no hay merge posible: repórtalos.
@@ -57,7 +57,7 @@ Presenta el PR, `why` y tu recomendación en pocas líneas. Casos típicos:
 
 - **PR demasiado grande:** recomienda pedir que lo divida. Si el humano está de acuerdo, redacta el comentario y publícalo con `sq pr post -task N -message - < comentario.md` (pasa por la compuerta `publish`). Si prefiere revisarlo igual, sigue con el paso 2.
 - **Revisores en desacuerdo:** muestra los dos veredictos. Según lo que decida, sigue con el paso 3 o el 4.
-- **Riesgo alto** (rutas sensibles, sin tarea, sin CI, nivel de autonomía): es la compuerta `merge` del paso 4.
+- **Riesgo alto** (rutas sensibles, sin tarea, sin CI, nivel de autonomía) o **sin cuenta de servicio** (la aprobación saldría a nombre del humano): es la compuerta `merge` del paso 4.
 
 ## Al terminar
 

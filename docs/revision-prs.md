@@ -65,16 +65,22 @@ Cada salida es JSON. `next` dice el paso siguiente: `review`, `post`,
 2. Cuando `sq trust` sugiera subir el nivel de `review` (10 decisiones seguidas
    sin rechazos), cambia a `review.mode: publish`: los cambios pedidos salen
    directo. Los desacuerdos y los comentarios libres siguen pasando por ti.
-3. Con `task_types.review.autonomy: 2`, la squad mergea sola los PRs de riesgo
-   bajo. Los de riesgo alto siempre pasan por ti.
+3. Con `task_types.review.autonomy: 2` y una cuenta de servicio
+   (`review.bot_token_env`), la squad mergea sola los PRs de riesgo bajo. Los
+   de riesgo alto siempre pasan por ti.
 
 ## Identidad en GitHub
 
 Por defecto todo sale con tu cuenta de `gh`, con el prefijo
-`🤖 Revisión automatizada (SquadronAI)`. Para que los comentarios salgan de una
-cuenta de servicio, crea un token para ella, guárdalo en una variable de
-entorno y apúntala en `review.bot_token_env`. Aprobar y mergear siempre usa tu
-cuenta: la responsabilidad del merge es humana.
+`🤖 Revisión automatizada (SquadronAI)`. Para que salga de una cuenta de
+servicio, crea un token para ella, guárdalo en una variable de entorno y
+apúntala en `review.bot_token_env`: con ella se publican las revisiones, se
+aprueba y se mergea.
+
+Sin cuenta de servicio, `sq pr merge` nunca aprueba ni mergea sin que
+autorices la compuerta `merge`, aunque el nivel de autonomía sea 2: la
+aprobación saldría a tu nombre y contaría para la protección de la rama como
+si tú hubieras revisado.
 
 ## Disparo automático
 

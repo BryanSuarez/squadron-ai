@@ -61,15 +61,20 @@ func (f *fakeGH) called(prefix string) bool {
 }
 
 type prEnv struct {
-	t  *testing.T
-	gh *fakeGH
-	db string
+	t   *testing.T
+	gh  *fakeGH
+	db  string
+	cfg string // vacío = el ejemplo
 }
 
 func (e prEnv) sq(stdin string, args ...string) cmdResult {
 	e.t.Helper()
 	var out, errOut bytes.Buffer
-	args = append(args, "-config", exampleConfig, "-db", e.db)
+	cfg := e.cfg
+	if cfg == "" {
+		cfg = exampleConfig
+	}
+	args = append(args, "-config", cfg, "-db", e.db)
 	code := runWith(context.Background(), args, strings.NewReader(stdin), &out, &errOut, e.gh.run)
 	return cmdResult{code, out.String(), errOut.String()}
 }
@@ -426,5 +431,40 @@ func TestPRSyncReopensClosedPRs(t *testing.T) {
 	e.gh.state = "OPEN"
 	if n := e.next(); n != "review" {
 		t.Fatalf("next = %s", n)
+	}
+}
+
+// Con autonomía 2, sq mergea solo con una cuenta de servicio. Con la cuenta
+// del humano pide su autorización: la aprobación saldría a su nombre.
+func TestPRMergeNeverApprovesAsTheHumanAlone(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "squadron.yaml")
+	autonomous := `version: 1
+task_types:
+  review:
+    description: Revisar el PR de un colaborador del equipo.
+    roles: [team-pr-reviewer, reviewer, security, mentor]
+    autonomy: 2
+review:
+  mode: publish
+  bot_token_env: SQ_TEST_BOT_TOKEN
+`
+	if err := os.WriteFile(cfg, []byte(autonomous), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(dir, "sq.db"), cfg: cfg}
+	e.ok("", "pr", "sync")
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
+
+	t.Setenv("SQ_TEST_BOT_TOKEN", "")
+	merge := e.ok("", "pr", "merge", "-task", "1")
+	if merge["needs"] != "merge" || !strings.Contains(fmt.Sprint(merge["why"]), "saldría a tu nombre") || e.gh.called("pr merge") {
+		t.Fatalf("sin bot = %v", merge)
+	}
+
+	t.Setenv("SQ_TEST_BOT_TOKEN", "token-de-prueba")
+	merge = e.ok("", "pr", "merge", "-task", "1")
+	if merge["merged"] != true || merge["approvedByHuman"] != false || merge["identity"] != "bot" {
+		t.Fatalf("con bot = %v", merge)
 	}
 }

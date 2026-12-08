@@ -696,7 +696,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	gh, _ := a.ghClient(c)
+	gh, identity := a.ghClient(c)
 	sp, err := refresh(ctx, c, s, gh, t)
 	if err != nil {
 		return err
@@ -707,6 +707,12 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 		return err
 	}
 	blockers, human := review.MergeCheck(in)
+	// Sin cuenta de servicio, la aprobación en GitHub sale con la cuenta del
+	// humano y cuenta para la protección de la rama como si él hubiera
+	// revisado. Eso solo con su autorización, aunque el nivel no la exija.
+	if identity != "bot" && len(human) == 0 {
+		human = append(human, "sin cuenta de servicio (review.bot_token_env), la aprobación en GitHub saldría a tu nombre")
+	}
 	if len(blockers) > 0 {
 		if err := a.print(map[string]any{"merged": false, "blockers": blockers}); err != nil {
 			return err
@@ -747,7 +753,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	approval := review.ApproveBody(in.Round)
 	if *dryRun {
 		return a.print(map[string]any{"merged": false, "dryRun": true, "subject": subject, "approval": approval,
-			"approvedByHuman": approvedByHuman})
+			"approvedByHuman": approvedByHuman, "identity": identity})
 	}
 	// Se registra la intención antes de tocar GitHub: si un sync ve el PR
 	// mergeado antes de que esto termine, sabe que fue la squad.
@@ -777,7 +783,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	if err := finishMerge(ctx, c, s, t, after, approvedByHuman); err != nil {
 		return err
 	}
-	return a.print(map[string]any{"merged": true, "subject": subject, "approvedByHuman": approvedByHuman, "url": pr.URL})
+	return a.print(map[string]any{"merged": true, "subject": subject, "approvedByHuman": approvedByHuman, "identity": identity, "url": pr.URL})
 }
 
 func (a app) prMetrics(ctx context.Context, args []string) error {
