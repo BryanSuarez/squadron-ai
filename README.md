@@ -120,6 +120,7 @@ sq step add
 sq skills install [-only NOMBRE]               skills para Claude y Codex
 sq pr sync | show | verdict | post | merge | metrics
                                                revisión de los PRs del equipo
+sq linear issue | mine | sweep                 Linear directo con tu API key (solo lectura)
 ```
 
 ### Revisión de los PRs del equipo
@@ -184,6 +185,10 @@ herramientas por proveedor y skills (`squadron-tech-lead`,
 - **Niveles de autonomía** por tipo (0 copiloto, 1 supervisado, 2 autónomo) y
   `sq trust`, que sugiere subir o bajar el nivel según las correcciones
   registradas. Nunca cambia el nivel solo.
+- **Linear directo** (`sq linear issue | mine | sweep`): lee tareas con tu API
+  key personal sin gastar tokens de un agente; `sweep` dice qué tickets tuyos
+  son nuevos para la squad y [`templates/t3/sq-barrido`](templates/t3/sq-barrido)
+  solo despierta a T3 cuando los hay.
 - **Consumo real** (`sq usage scan | report`): tokens y minutos por tarea, rol
   y modelo, leídos de los registros de Claude Code y Codex.
 - **Encargos en archivo**: `sq delegate` deja el encargo en

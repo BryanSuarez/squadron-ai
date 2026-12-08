@@ -225,6 +225,17 @@ review:
   bot_token_env: ""
   max_comments: 25
 
+# Lectura directa de Linear (sq linear issue | mine | sweep) con tu API key
+# personal. La key va en la variable api_key_env o en ~/.squadron/linear.key
+# con permisos 600; sq nunca la muestra ni la escribe en ningún lado.
+linear:
+  api_key_env: LINEAR_API_KEY
+  # Estados que barre sq linear sweep: tus tickets aquí que sq aún no tiene
+  # son trabajo nuevo para la squad.
+  sweep_states: [In Progress]
+  # Claves de equipo a barrer; vacío = todos los equipos.
+  teams: []
+
 # Precios en dólares por millón de tokens, para que el tope en dólares
 # (policy.task_budget_usd) cuente. Sin precios rige solo el tope en tokens.
 # sq no trae precios: cópialos de la página oficial de cada proveedor. Un

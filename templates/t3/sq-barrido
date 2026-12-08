@@ -1,0 +1,66 @@
+#!/bin/bash
+# sq-barrido: despierta a la squad en T3 Code solo cuando tienes tickets nuevos.
+#
+# 1. `sq linear sweep` compara tus tickets de Linear (linear.sweep_states de tu
+#    squadron.yaml) con las tareas que sq ya conoce. No gasta tokens.
+# 2. Si hay alguno nuevo, lanza la tarea programada de T3 (de tipo webhook)
+#    que arranca squadron-tech-lead con ese ticket.
+#
+# Configuración, una vez (cada archivo con chmod 600; los pegas tú, nadie más):
+#   ~/.squadron/linear.key           tu API key personal de Linear
+#   ~/.squadron/sweep-webhook.url    URL del webhook de la tarea programada
+#   ~/.squadron/sweep-webhook.token  valor de la cabecera x-squadron-token
+#
+# Uso: sq-barrido [--forzar]   (--forzar lanza la tarea aunque no haya nada nuevo)
+set -euo pipefail
+
+url_file="$HOME/.squadron/sweep-webhook.url"
+token_file="$HOME/.squadron/sweep-webhook.token"
+
+for f in "$url_file" "$token_file"; do
+  if [ ! -r "$f" ]; then
+    echo "Falta $f: el barrido no está configurado." >&2
+    exit 1
+  fi
+done
+
+if [ "${1:-}" != "--forzar" ]; then
+  if ! sweep=$(sq linear sweep 2>&1); then
+    echo "sq linear sweep falló: $sweep" >&2
+    exit 1
+  fi
+  count=$(printf '%s\n' "$sweep" | sed -n 's/.*"newCount": \([0-9][0-9]*\).*/\1/p')
+  if [ -z "$count" ]; then
+    echo "No entendí la respuesta de sq linear sweep." >&2
+    exit 1
+  fi
+  if [ "$count" -eq 0 ]; then
+    echo "Sin tickets nuevos: la squad sigue dormida."
+    exit 0
+  fi
+  echo "Tickets nuevos: $count."
+fi
+
+# La URL y el token viajan por la entrada estándar de curl, no como argumentos,
+# para que no queden a la vista en la lista de procesos.
+code=$(
+  {
+    printf 'url = "%s"\n' "$(tr -d '[:space:]' < "$url_file")"
+    printf 'header = "x-squadron-token: %s"\n' "$(tr -d '[:space:]' < "$token_file")"
+  } | curl --silent --show-error --output /dev/null --write-out '%{http_code}' \
+        --max-time 20 \
+        --header 'content-type: application/json' \
+        --data '{"action":"sweep"}' \
+        --config -
+) || {
+  echo "No se pudo contactar a T3 Code. Revisa tu conexión a internet." >&2
+  exit 1
+}
+
+case "$code" in
+  2??) echo "Barrido pedido: T3 Code abrirá un hilo con la squad." ;;
+  *)
+    echo "T3 Code respondió $code: el barrido no se lanzó." >&2
+    exit 1
+    ;;
+esac

@@ -122,6 +122,11 @@ func (s *Store) AddTask(ctx context.Context, kind task.Kind, ref, title, repo st
 	return t, n == 1, err
 }
 
+// TaskByRef busca una tarea por su referencia (AI-611 u owner/repo#45).
+func (s *Store) TaskByRef(ctx context.Context, ref string) (Task, error) {
+	return s.taskBy(ctx, s.db, "ref = ?", ref)
+}
+
 func (s *Store) Task(ctx context.Context, id int64) (Task, error) {
 	return s.taskBy(ctx, s.db, "id = ?", id)
 }

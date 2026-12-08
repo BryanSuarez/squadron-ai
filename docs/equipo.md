@@ -128,9 +128,38 @@ tarea, te confirma qué entendió y delega a especialistas según el tipo:
 Tú decides en las compuertas: entendimiento, plan, entrega y despliegue. `sq`
 bloquea cualquier paso que se las salte. Un spike no puede terminar en código.
 
+Cada tarea tiene un tope de gasto (2 M de tokens por defecto). Si la squad lo
+pasa, se detiene y te pregunta si sigue: cada vez que lo apruebas, suma otro
+tope.
+
 Estado honesto: los informes y la revisión de PRs están probados con casos
 reales. El flujo completo de Linear a PR para código funciona en modo copiloto
 (tú apruebas cada paso) y se va a automatizar más.
+
+### Linear sin gastar tokens (opcional)
+
+Con tu API key personal de Linear, `sq` lee las tareas directo, sin pasar por
+un agente:
+
+```sh
+# Crea la key en Linear: Settings → Security & access → Personal API keys.
+# Pégala tú en el archivo; no se la pases a nadie, tampoco a la IA.
+touch ~/.squadron/linear.key && chmod 600 ~/.squadron/linear.key
+open -e ~/.squadron/linear.key
+sq doctor                          # → linear: ok
+sq linear mine                     # tus tareas abiertas
+sq linear issue -id AI-123 -comments
+sq linear sweep                    # tus tareas en In Progress que sq aún no tiene
+```
+
+`sq linear` solo lee. Los comentarios y cambios de estado los sigue haciendo
+`linear-ops` con tu aprobación.
+
+Para que la squad tome sola tus tickets nuevos, crea en T3 Code una tarea
+programada de tipo webhook que arranque `squadron-tech-lead` y usa
+[`templates/t3/sq-barrido`](../templates/t3/sq-barrido): corre `sq linear sweep`
+y solo despierta a T3 cuando hay un ticket nuevo, así no gasta tokens en vano.
+Ponlo en un `cron` o en un `launchd` cada media hora.
 
 ## Reglas comunes
 

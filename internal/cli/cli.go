@@ -65,6 +65,11 @@ Revisión de los PRs del equipo:
   sq pr merge -task N [-dry-run]             aprueba y hace squash and merge si las reglas lo permiten
   sq pr metrics [-since 720h]                cuánto te libera la squad
 
+Linear (solo lectura, con tu API key personal):
+  sq linear issue -id AI-611 [-comments]     la tarea completa
+  sq linear mine [-state S1,S2] [-team AI]   tus tareas asignadas (por defecto, las abiertas)
+  sq linear sweep [-state S] [-team AI]      tus tareas que sq aún no tiene (newCount)
+
 Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
 `
 
@@ -176,6 +181,12 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.prMerge(ctx, rest)
 	case "pr metrics":
 		return a.prMetrics(ctx, rest)
+	case "linear issue":
+		return a.linearIssue(ctx, rest)
+	case "linear mine":
+		return a.linearMine(ctx, rest)
+	case "linear sweep":
+		return a.linearSweep(ctx, rest)
 	}
 	return fmt.Errorf("%w: comando %q desconocido", errUsage, cmd)
 }

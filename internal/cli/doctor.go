@@ -52,6 +52,7 @@ func (a app) doctor(ctx context.Context, args []string) error {
 		a.ghCheck(ctx),
 		configCheck(*cfgPath),
 		dbCheck(*dbPath),
+		linearCheck(*cfgPath),
 		skillsCheck("Claude", *claudeDir),
 		skillsCheck("Codex", *codexDir),
 		toolCheck("claude", "Claude Code", "instala Claude Code: https://claude.com/claude-code"),

@@ -42,6 +42,18 @@ type Config struct {
 	// Pricing: precio de cada modelo en dólares por millón de tokens. Sin
 	// precio, el consumo de ese modelo no suma al tope de gasto y sq lo avisa.
 	Pricing map[string]usage.Price `yaml:"pricing"`
+	Linear  Linear                 `yaml:"linear"`
+}
+
+// Linear configura la lectura directa de Linear (sq linear …).
+type Linear struct {
+	// APIKeyEnv es la variable de entorno con la API key personal. Si no
+	// está definida, sq lee ~/.squadron/linear.key (con permisos 600).
+	APIKeyEnv string `yaml:"api_key_env"`
+	// SweepStates son los estados que barre sq linear sweep.
+	SweepStates []string `yaml:"sweep_states"`
+	// Teams son las claves de equipo que se barren; vacío = todos.
+	Teams []string `yaml:"teams"`
 }
 
 // Review configura la revisión de los PRs del equipo.

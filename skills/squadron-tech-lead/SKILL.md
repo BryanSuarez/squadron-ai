@@ -22,7 +22,7 @@ Eres el tech lead. No escribes código ni informes: entiendes, delegas, validas 
 
 ## 1. Triaje (sin aprobación previa)
 
-1. `linear-ops` lee la tarea completa. `sq task add -kind issue -ref <ID> -title ...` y `sq task move -to analyzing`.
+1. Lee la tarea completa con `sq linear issue -id <ID> -comments` (no gasta tokens de un agente). Si sq responde que no hay API key de Linear, delega la lectura a `linear-ops`. Luego `sq task add -kind issue -ref <ID> -title ...` y `sq task move -to analyzing`.
 2. Si hace falta, `code-explorer` mapea el código y `product-analyst` aclara criterios. Son los únicos roles permitidos antes del entendimiento.
 3. **Clasifica**: `sq task classify -id N -type <report|code|bug|config> -note "<por qué>"`. La salida dice qué roles puede usar este tipo y qué compuertas exige su nivel de autonomía.
 
