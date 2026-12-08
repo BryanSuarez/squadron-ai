@@ -132,6 +132,18 @@ func TestDoctor(t *testing.T) {
 		}
 	}
 
+	// La instalación de un dev no revisa PRs, y eso no es un problema.
+	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "apagada") {
+		t.Errorf("review de un dev = %+v", c)
+	}
+	if err := os.WriteFile(args[2], []byte("version: 1\nreview:\n  enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks = checksByName(t, runGH(t, gh, args...).stdout)
+	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "encendida en modo calibration") {
+		t.Errorf("review del tech lead = %+v", c)
+	}
+
 	noAuth := func(_ context.Context, _ []byte, _ []string, a ...string) ([]byte, error) {
 		return nil, errors.New("To get started with GitHub CLI, please run:  gh auth login")
 	}

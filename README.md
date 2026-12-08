@@ -125,6 +125,11 @@ sq linear issue | mine | sweep                 Linear directo con tu API key (so
 
 ### Revisión de los PRs del equipo
 
+Cualquier dev usa `sq` para sus tareas y sus PRs; la revisión la detona solo
+el tech lead de la squad, cuando le piden revisión. Por eso viene apagada y
+la enciende él en su `squadron.yaml` (`review.enabled: true`, o
+`sq config init -tech-lead`): en la máquina de un dev `sq pr` no revisa nada.
+
 `sq pr sync` arma la cola de PRs que piden tu revisión y dice qué sigue con
 cada uno. Dos revisores de proveedores distintos dan su veredicto
 (`sq pr verdict`) y `sq` decide: pedir cambios (`sq pr post`), mergear
@@ -223,7 +228,9 @@ del humano; `sq` no puede distinguir quién ejecutó el comando.
 cuenta son un mismo lado en la revisión cruzada), tope de gasto en tokens,
 revisión cruzada automática dentro de cada tarea, Linear directo con
 `sq linear`, aprobación en GitHub solo con cuenta de servicio o con tu
-autorización, `sq config init -teams` y base privada (permisos 600).
+autorización, `sq config init -teams` y base privada (permisos 600). La
+revisión de PRs solo corre en la instalación del tech lead
+(`review.enabled`).
 
 Siguiente:
 

@@ -64,7 +64,18 @@ type prEnv struct {
 	t   *testing.T
 	gh  *fakeGH
 	db  string
-	cfg string // vacío = el ejemplo
+	cfg string // vacío = la del tech lead: el ejemplo con la revisión encendida
+}
+
+// techLeadConfig escribe el squadron.yaml de un tech lead: solo enciende la
+// revisión de PRs sobre los valores por defecto.
+func techLeadConfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	if err := os.WriteFile(path, []byte("version: 1\nreview:\n  enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func (e prEnv) sq(stdin string, args ...string) cmdResult {
@@ -72,7 +83,7 @@ func (e prEnv) sq(stdin string, args ...string) cmdResult {
 	var out, errOut bytes.Buffer
 	cfg := e.cfg
 	if cfg == "" {
-		cfg = exampleConfig
+		cfg = techLeadConfig(e.t)
 	}
 	args = append(args, "-config", cfg, "-db", e.db)
 	code := runWith(context.Background(), args, strings.NewReader(stdin), &out, &errOut, e.gh.run)
@@ -446,6 +457,7 @@ task_types:
     roles: [team-pr-reviewer, reviewer, security, mentor]
     autonomy: 2
 review:
+  enabled: true
   mode: publish
   bot_token_env: SQ_TEST_BOT_TOKEN
 `
@@ -495,5 +507,37 @@ func TestPRStalePendingAssignmentDoesNotBlock(t *testing.T) {
 	third := delegate()
 	if third["family"] != "codex" || third["note"] == nil {
 		t.Fatalf("tercer revisor = %v", third)
+	}
+}
+
+// La revisión la detona solo el tech lead. En la instalación de un dev (los
+// valores por defecto) ningún comando que revisa hace nada: no consulta
+// GitHub, no crea la base y dice a quién pedirle la revisión.
+func TestPRReviewOnlyRunsForTheTechLead(t *testing.T) {
+	dir := t.TempDir()
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(dir, "sq.db"), cfg: exampleConfig}
+	for _, args := range [][]string{
+		{"pr", "sync"},
+		{"pr", "show", "-task", "1"},
+		{"pr", "verdict", "-assignment", "1"},
+		{"pr", "post", "-task", "1"},
+		{"pr", "merge", "-task", "1"},
+	} {
+		r := e.sq("", args...)
+		if r.code != 1 || !strings.Contains(r.stderr, "apagada") || !strings.Contains(r.stderr, "tech lead") {
+			t.Fatalf("sq %v: code %d: %s", args, r.code, r.stderr)
+		}
+	}
+	if len(e.gh.calls) != 0 {
+		t.Fatalf("consultó GitHub con la revisión apagada: %v", e.gh.calls)
+	}
+	if _, err := os.Stat(e.db); !os.IsNotExist(err) {
+		t.Fatalf("creó la base con la revisión apagada: %v", err)
+	}
+
+	// El tech lead la enciende en su squadron.yaml y la cola aparece.
+	e.cfg = techLeadConfig(t)
+	if out := e.ok("", "pr", "sync"); len(out["queue"].([]any)) != 1 {
+		t.Fatalf("cola del tech lead: %v", out)
 	}
 }

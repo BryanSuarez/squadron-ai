@@ -211,9 +211,11 @@ const UserTemplate = `# Tu configuración de SquadronAI. Escribe solo lo que qui
 # repo), y una versión nueva de sq trae sus cambios sin tocar este archivo.
 version: 1
 
-# Revisión de PRs: calibration pide tu aprobación antes de publicar cada
-# revisión; publish la publica directo.
+# Revisión de PRs: viene apagada. Solo el tech lead de la squad la enciende
+# (enabled: true), porque es a quien el equipo le pide revisión. calibration
+# pide tu aprobación antes de publicar cada revisión; publish la publica directo.
 # review:
+#   enabled: true
 #   mode: calibration
 #   issue_keys: [AI, TOK, SHA]
 
@@ -233,25 +235,43 @@ var teamKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}$`)
 
 // UserFile arma el archivo inicial de un dev de una squad: con sus claves de
 // equipo de Linear, que sirven para encontrar la tarea de cada PR
-// (review.issue_keys) y para barrer sus tickets (linear.teams). Sin equipos
-// es UserTemplate.
-func UserFile(defaults []byte, teams []string) (string, error) {
-	if len(teams) == 0 {
-		return UserTemplate, nil
-	}
+// (review.issue_keys) y para barrer sus tickets (linear.teams). techLead
+// enciende la revisión de PRs, que viene apagada: solo la corre el tech lead
+// de la squad. Sin equipos y sin techLead es UserTemplate.
+func UserFile(defaults []byte, teams []string, techLead bool) (string, error) {
 	for _, t := range teams {
 		if !teamKeyRe.MatchString(t) {
 			return "", fmt.Errorf("%q no es una clave de equipo de Linear: van en mayúsculas, como AI o TOK", t)
 		}
 	}
 	list := "[" + strings.Join(teams, ", ") + "]"
-	out := UserTemplate + `
-# Tu squad: las claves de equipo de Linear.
-review:
-  issue_keys: ` + list + `
-linear:
-  teams: ` + list + `
-`
+	keys := "  issue_keys: " + list + "\n"
+	build := func(withKeys bool) string {
+		out := UserTemplate
+		review := ""
+		if techLead {
+			review += "  # Eres el tech lead: tu instalación revisa los PRs en los que te piden revisión.\n  enabled: true\n"
+		}
+		if len(teams) > 0 {
+			out += "\n# Tu squad: las claves de equipo de Linear.\n"
+			if withKeys {
+				review += keys
+			}
+		} else if techLead {
+			out += "\n"
+		}
+		if review != "" {
+			out += "review:\n" + review
+		}
+		if len(teams) > 0 {
+			out += "linear:\n  teams: " + list + "\n"
+		}
+		return out
+	}
+	out := build(true)
+	if len(teams) == 0 {
+		return out, nil
+	}
 	// Lo que coincide con los valores por defecto no se escribe: congelaría
 	// esos valores en el archivo del dev.
 	repeated, err := Redundant(defaults, []byte(out))
@@ -259,7 +279,7 @@ linear:
 		return "", err
 	}
 	if slices.Contains(repeated, "review") || slices.Contains(repeated, "review.issue_keys") {
-		out = strings.Replace(out, "review:\n  issue_keys: "+list+"\n", "", 1)
+		out = build(false)
 	}
 	return out, nil
 }

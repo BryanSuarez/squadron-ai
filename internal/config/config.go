@@ -58,6 +58,11 @@ type Linear struct {
 
 // Review configura la revisión de los PRs del equipo.
 type Review struct {
+	// Enabled enciende la revisión de PRs en esta instalación. La revisión la
+	// detona solo el tech lead de la squad, cuando le piden revisión: en la
+	// instalación de un dev queda apagada y `sq pr` no revisa nada, aunque un
+	// compañero le pida revisión.
+	Enabled bool `yaml:"enabled"`
 	// Mode: calibration (por defecto) pide al humano aprobar cada revisión
 	// antes de publicarla en GitHub; publish la publica directo.
 	Mode string `yaml:"mode"`

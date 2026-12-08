@@ -210,6 +210,12 @@ policy:
 
 # Revisión de los PRs del equipo (sq pr …).
 review:
+  # La revisión de PRs la detona solo el tech lead de la squad, cuando le piden
+  # revisión. Por eso viene apagada: cualquier dev usa sq para sus tareas y
+  # sus PRs, y `sq pr` no revisa nada en su máquina aunque un compañero le
+  # pida revisión. El tech lead la enciende en su squadron.yaml con
+  # enabled: true (o `sq config init -tech-lead`).
+  enabled: false
   # calibration: cada revisión que la squad quiere publicar te llega primero a
   # ti (compuerta publish) y se publica solo el texto que apruebes. Pásalo a
   # publish cuando `sq trust` muestre que coincides con la squad.

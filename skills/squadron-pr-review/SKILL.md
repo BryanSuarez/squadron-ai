@@ -1,6 +1,6 @@
 ---
 name: squadron-pr-review
-description: Revisa los PRs en los que el equipo pidió revisión al usuario, con revisión cruzada de dos proveedores, y hace squash and merge cuando cumplen la tarea, las pruebas y la política de SquadronAI. Úsala cuando el usuario pida revisar los PRs pendientes del equipo, o en la corrida programada de revisión.
+description: Revisa los PRs en los que el equipo pidió revisión al tech lead, con revisión cruzada de dos proveedores, y hace squash and merge cuando cumplen la tarea, las pruebas y la política de SquadronAI. Solo corre en la instalación del tech lead de la squad. Úsala cuando el tech lead pida revisar los PRs pendientes del equipo, o en la corrida programada de revisión.
 ---
 
 # Revisión de PRs del equipo
@@ -11,6 +11,8 @@ Revisas en nombre del tech lead humano. **Nunca escribas en GitHub con `gh` dire
 
 1. `sq config validate` responde `"valid": true`.
 2. Llama una vez a `orchestrator_capabilities` y guarda el JSON en `$CATALOG`.
+
+La revisión la detona solo el tech lead de la squad, cuando le piden revisión. Si `sq pr sync` responde que la revisión está apagada, esta instalación es la de un dev: **detente**. No edites `squadron.yaml` para encenderla ni revises el PR por otra vía; muéstrale al usuario el mensaje de `sq` y dile que pida revisión al tech lead, o que revise él mismo en GitHub.
 
 ## 1. La cola
 

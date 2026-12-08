@@ -434,6 +434,21 @@ func TestConfigInitForASquad(t *testing.T) {
 	if r := run(t, "", "config", "validate", "-config", path); r.code != 0 {
 		t.Fatalf("validate: %s", r.stderr)
 	}
+	// El archivo de un dev no enciende la revisión de PRs; el del tech lead sí.
+	if strings.Contains(string(data), "\n  enabled: true") {
+		t.Fatalf("el archivo de un dev enciende la revisión:\n%s", data)
+	}
+	lead := filepath.Join(t.TempDir(), "squadron.yaml")
+	if r := run(t, "", "config", "init", "-path", lead, "-teams", "TOK", "-tech-lead"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	data, err = os.ReadFile(lead)
+	if err != nil || !strings.Contains(string(data), "\n  enabled: true") {
+		t.Fatalf("archivo del tech lead: %v\n%s", err, data)
+	}
+	if r := run(t, "", "config", "validate", "-config", lead); r.code != 0 {
+		t.Fatalf("validate del tech lead: %s", r.stderr)
+	}
 }
 
 // Si leer los registros de los agentes falla, el tope se compara con lo

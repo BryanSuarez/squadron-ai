@@ -33,7 +33,9 @@ Uso:
   sq version
   sq doctor                                  revisa la instalación y dice cómo arreglarla
   sq update [-check]                         instala la última versión publicada
-  sq config init [-teams TOK,SHA]            crea tu squadron.yaml (solo lo personal y los equipos de tu squad)
+  sq config init [-teams TOK,SHA] [-tech-lead]
+                                             crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
+                                             -tech-lead enciende la revisión de PRs
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
@@ -56,7 +58,7 @@ Uso:
   sq result check -role R [-input F|-]       valida la respuesta de un agente
   sq skills install [-claude-dir D] [-codex-dir D] [-only NOMBRE] [-force]
 
-Revisión de los PRs del equipo:
+Revisión de los PRs del equipo (solo el tech lead: review.enabled: true en su squadron.yaml):
   sq pr sync                                 trae los PRs que piden tu revisión y arma la cola
   sq pr show -task N [-refresh]              foto del PR, ronda y próximo paso
   sq pr verdict -assignment A [-input F|-]
@@ -272,10 +274,11 @@ func (a app) configInit(args []string) error {
 	fs := flags("config init")
 	dest := fs.String("path", "", "dónde crear squadron.yaml; vacío = ~/.squadron/squadron.yaml")
 	teams := fs.String("teams", "", "claves de equipo de Linear de tu squad, separadas por coma (TOK,SHA)")
+	techLead := fs.Bool("tech-lead", false, "eres el tech lead de la squad: enciende la revisión de los PRs en los que te piden revisión")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams))
+	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}

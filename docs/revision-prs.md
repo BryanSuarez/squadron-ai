@@ -25,6 +25,7 @@ dev: preparar-pr ─► PR listo, con la tarea de Linear, pide revisión al tech
 
 | Regla | Dónde |
 |---|---|
+| Solo revisa la instalación del tech lead (`review.enabled: true`). En la de un dev, `sq pr sync`, `show`, `verdict`, `post` y `merge` se niegan sin consultar GitHub, aunque le pidan revisión | `loadReviewConfig` |
 | Nada se publica, aprueba ni mergea sin pasar por `sq pr post` o `sq pr merge` | skill + rol |
 | Un veredicto solo cuenta contra un **encargo** que sq creó al delegar: proveedor, modelo y commit salen del encargo; un resultado sobre un commit viejo se rechaza | `prVerdict` |
 | Hacen falta veredictos de **dos familias de proveedor distintas** sobre el **mismo commit**: tu Codex personal y el del hub cuentan como una sola | `review.RoundFor` |
@@ -52,6 +53,9 @@ sq pr post -task N [-dry-run]    # cambios pedidos (o -message para un comentari
 sq pr merge -task N [-dry-run]   # approve + squash and merge
 sq pr metrics [-since 720h]
 ```
+
+Solo funcionan con `review.enabled: true` (la instalación del tech lead);
+`sq pr metrics` es de solo lectura y corre en cualquiera.
 
 Cada salida es JSON. `next` dice el paso siguiente: `review`, `post`,
 `merge`, `ask_human`, `wait_ci`, `wait_author` o `closed`.
@@ -84,7 +88,9 @@ si tú hubieras revisado.
 
 ## Disparo automático
 
-La revisión arranca sola cuando alguien te pide revisión, sin que abras nada.
+La revisión arranca sola cuando alguien le pide revisión al tech lead, sin
+que abra nada. Que le pidan revisión a otro dev no la detona: en su
+instalación la revisión está apagada y no tiene este disparo.
 
 ```
 GitHub: piden revisión a @tu-usuario
@@ -110,6 +116,10 @@ Cuando el autor corrige y pulsa **Re-request review**, GitHub vuelve a enviar
 ### Configurarlo (una vez por tech lead)
 
 Requiere T3 Connect activado en T3 Code: sin él, T3 no entrega URL de webhook.
+
+Antes, enciende la revisión en tu instalación: `review.enabled: true` en tu
+`~/.squadron/squadron.yaml` (o créalo con `sq config init -tech-lead`).
+`sq doctor` debe mostrar `review` encendida.
 
 1. Genera el secreto con permisos privados:
 
@@ -181,6 +191,10 @@ apruebas cuando lo abras.
   saque de los revisores pedidos.
 - `sq` no distingue quién corre `sq gate approve`: la regla de citar al humano
   la cumple la skill.
+- `review.enabled` es una regla de cada instalación, no un permiso: evita que
+  la máquina de un dev revise por descuido o por una tarea programada, pero un
+  dev puede encenderla en su propio archivo. Lo que impide un merge sin el
+  tech lead sigue siendo la protección de ramas de GitHub.
 - La familia es el driver de T3, no el modelo: si agregas a un perfil un
   candidato de opencode que corre un modelo de OpenAI, sq lo cuenta como otra
   familia que codex.

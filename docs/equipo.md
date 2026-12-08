@@ -11,7 +11,7 @@ lee los comandos y estándares del repo donde corre (`AGENTS.md`, `CLAUDE.md`,
 |---|---|---|
 | `gh` con sesión iniciada | Descargar `sq`, leer y revisar PRs | `gh auth status` |
 | Claude Code y Codex con el conector de Linear | Las skills leen la tarea de Linear | Pídele a cada uno que lea una tarea de Linear |
-| T3 Code con Claude y Codex habilitados (tu cuenta o el hub) | Delegar entre los dos proveedores (revisión de PRs y tareas) | Abrir T3 Code |
+| T3 Code con Claude y Codex habilitados (tu cuenta o el hub) | Delegar entre los dos proveedores en tus tareas (y en la revisión de PRs, si eres el tech lead) | Abrir T3 Code |
 
 No hace falta Go: `sq` se instala como binario. Si solo vas a usar
 `preparar-pr` en tus PRs, bastan Claude Code o Codex: esa skill no usa `sq`
@@ -40,8 +40,11 @@ echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # y abre otra terminal
 sq config init -teams AI   # tu squadron.yaml, con las claves de equipo de Linear de tu squad
 sq skills install     # skills en ~/.claude/skills y ~/.codex/skills
 sq doctor             # → "ok": true
-sq pr sync            # tu cola de PRs: "queue" puede venir vacía
 ```
+
+Si eres el tech lead de la squad, crea tu archivo con
+`sq config init -teams AI -tech-lead`: enciende la revisión de PRs, que en
+la máquina de cada dev viene apagada (sección 2).
 
 Reinicia Claude Code, Codex y T3 Code para que vean las skills nuevas.
 
@@ -62,6 +65,7 @@ primero; si no, usa tu cuenta personal. No hace falta configurarlo.
 | Qué | Dónde |
 |---|---|
 | Claves de equipo de Linear (`TOK-123`) | `sq config init -teams TOK` (o `review.issue_keys` y `linear.teams`) |
+| Quién revisa los PRs | Solo el tech lead: `sq config init -teams TOK -tech-lead` (o `review.enabled: true` en su archivo) |
 | Dónde está conectado Linear | `provider_tools` (por defecto, en tu Codex personal) |
 | Instancias a preferir (hub propio) | `prefer_providers` |
 | Instrucciones de un rol | `~/.squadron/roles/<rol>.md`, sin recompilar |
@@ -123,11 +127,17 @@ Para que tu PR pase en la primera ronda:
 | Sin conflictos y no en borrador | Igual: espera al autor |
 | Migraciones, permisos, infra o `.env` solo si hace falta | Siempre las mira el tech lead |
 
-## 2. Revisar el PR de un compañero
+## 2. La revisión la detona solo el tech lead
 
-`sq pr sync` trae los PRs que **te** piden revisión, no solo al tech lead. Si
-un compañero te pide revisión, en T3 Code: «usa squadron-pr-review». Mientras
-estés en modo calibración, nada sale a GitHub sin que apruebes el texto.
+Cualquier dev usa `sq` para sus tareas y sus PRs, pero la squad revisa un PR
+solo cuando le piden revisión al tech lead: su instalación es la única con la
+revisión encendida (`review.enabled: true`) y con el disparo automático. Así
+cada PR lo revisa una sola squad y nadie gasta tokens dos veces.
+
+En tu máquina viene apagada. Si un compañero te pide revisión a ti, `sq pr`
+no revisa, no publica ni mergea nada y te dice a quién pedírsela: revísalo tú
+en GitHub como siempre, o pide revisión al tech lead para que lo tome la
+squad. `sq doctor` muestra en `review` si tu instalación revisa o no.
 
 ## 3. Tus tareas de Linear: `squadron-tech-lead`
 

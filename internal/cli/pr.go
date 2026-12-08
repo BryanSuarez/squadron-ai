@@ -38,6 +38,24 @@ func (a app) ghClient(c *config.Config) (*github.Client, string) {
 	return github.New(a.gh, nil), "humano"
 }
 
+// errReviewOff: esta instalación no revisa PRs.
+var errReviewOff = errors.New("la revisión de PRs está apagada en esta instalación: la detona solo el tech lead de la squad, cuando le piden revisión. Pídele revisión a tu tech lead; si el tech lead eres tú, pon review.enabled: true en tu squadron.yaml")
+
+// loadReviewConfig carga la configuración para un comando que revisa PRs y lo
+// rechaza si la revisión está apagada. Así un dev puede instalar sq para sus
+// tareas y sus PRs sin que su máquina revise, publique ni mergee el PR de un
+// compañero que le pidió revisión: eso le toca a la squad del tech lead.
+func loadReviewConfig(path string) (*config.Config, error) {
+	c, err := loadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	if !c.Review.Enabled {
+		return nil, errReviewOff
+	}
+	return c, nil
+}
+
 func reviewMode(c *config.Config) string {
 	if c.Review.Calibrating() {
 		return config.ReviewCalibration
@@ -183,7 +201,7 @@ func (a app) prSync(ctx context.Context, args []string) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -342,7 +360,7 @@ func (a app) prShow(ctx context.Context, args []string) error {
 	if err := required(fs, "task"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -410,7 +428,7 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	if err := required(fs, "assignment"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -561,7 +579,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	if err := required(fs, "task"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -683,7 +701,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	if err := required(fs, "task"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
