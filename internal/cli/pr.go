@@ -476,6 +476,9 @@ func (a app) prParts(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if err := notShadow(ctx, s, *id); err != nil {
+		return err
+	}
 	t, _, err := prTask(ctx, s, *id)
 	if err != nil {
 		return err
@@ -658,8 +661,12 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	shadow, isShadow, err := s.Shadow(ctx, t.ID)
+	if err != nil {
+		return err
+	}
 	switch {
-	case sp.PR.State != "OPEN":
+	case sp.PR.State != "OPEN" && !isShadow:
 		return fmt.Errorf("%s ya no está abierto en GitHub", t.Ref)
 	case asg.Used:
 		return fmt.Errorf("el encargo de revisión %d ya tiene veredicto: delega uno nuevo", asg.ID)
@@ -710,6 +717,15 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	in, err := prInput(ctx, c, s, t, sp)
 	if err != nil {
 		return err
+	}
+	if isShadow {
+		cmp := compareShadow(t, sp, shadow, in.Round)
+		if cmp.Outcome != shadowPending {
+			if _, err := moveVia(ctx, s, t, "sombra: "+cmp.Outcome, task.Closed); err != nil {
+				return err
+			}
+		}
+		return a.print(map[string]any{"recorded": true, "verdict": v, "round": in.Round, "shadow": cmp})
 	}
 	return a.print(map[string]any{"recorded": true, "verdict": v, "round": in.Round, "assessment": review.Assess(in)})
 }
@@ -788,6 +804,9 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if err := notShadow(ctx, s, *id); err != nil {
+		return err
+	}
 	t, _, err := prTask(ctx, s, *id)
 	if err != nil {
 		return err
@@ -954,6 +973,9 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if err := notShadow(ctx, s, *id); err != nil {
+		return err
+	}
 	t, _, err := prTask(ctx, s, *id)
 	if err != nil {
 		return err

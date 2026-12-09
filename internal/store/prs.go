@@ -66,9 +66,14 @@ func (s *Store) OpenPRTasks(ctx context.Context) ([]Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	shadows, err := s.Shadows(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out []Task
 	for _, t := range tasks {
-		if t.Kind == task.KindPRReview {
+		// Una revisión en sombra es de un PR ya cerrado: no se sincroniza.
+		if t.Kind == task.KindPRReview && !slices.ContainsFunc(shadows, func(sh Shadow) bool { return sh.TaskID == t.ID }) {
 			out = append(out, t)
 		}
 	}
@@ -341,7 +346,10 @@ func (s *Store) UseAssignment(ctx context.Context, id int64) (Assignment, error)
 
 // PRTasksSince devuelve las revisiones de PR creadas desde since.
 func (s *Store) PRTasksSince(ctx context.Context, since time.Time) ([]Task, error) {
-	rows, err := s.db.QueryContext(ctx, taskSelect+` WHERE kind = ? AND created_at >= ? ORDER BY id`,
+	// Sin las revisiones en sombra: no son trabajo que la squad le quitó al
+	// humano y falsearían las métricas.
+	rows, err := s.db.QueryContext(ctx, taskSelect+` WHERE kind = ? AND created_at >= ?
+		AND id NOT IN (SELECT task_id FROM shadow_reviews) ORDER BY id`,
 		task.KindPRReview, since.UnixMilli())
 	if err != nil {
 		return nil, err

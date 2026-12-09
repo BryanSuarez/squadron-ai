@@ -12,6 +12,7 @@ import (
 	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -34,6 +35,8 @@ Uso:
   sq version
   sq doctor                                  revisa la instalación y dice cómo arreglarla
   sq update [-check]                         instala la última versión publicada
+  sq backup [-dir D] [-keep 14]              copia consistente de la base (decisiones, veredictos, lecciones)
+  sq clean [-older 720h] [-dry-run]          borra encargos y borradores de revisión viejos
   sq config init [-teams TOK,SHA] [-reviewer LOGIN] [-tech-lead -orgs ORG]
                                              crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
                                              -tech-lead enciende la revisión de PRs en esas organizaciones
@@ -52,6 +55,9 @@ Uso:
   sq usage scan [-since 48h]                 lee el consumo de Claude y Codex
   sq usage report [-ref AI-611]
   sq trust                                   confianza y nivel sugerido por tipo
+  sq lessons add -role R -text T -quote "palabras del humano"   lo que la squad debe recordar
+  sq lessons list [-role R] [-all]
+  sq lessons retire -id N
   sq step add -task N -role R -provider P -model M -status ok|rejected|failed [-cost USD] [-duration 3m] [-summary TEXTO]
 
   sq roles list                              el escuadrón y sus instrucciones
@@ -59,6 +65,7 @@ Uso:
                                              encargo listo para delegate_task
   sq result check -role R [-input F|-]       valida la respuesta de un agente
   sq skills install [-claude-dir D] [-codex-dir D] [-only NOMBRE] [-force]
+  sq templates export [-dir D]               copia las plantillas (PR, workflow, barrido) a una carpeta
 
 Revisión de los PRs del equipo (solo el tech lead: review.enabled: true en su squadron.yaml):
   sq pr sync                                 trae los PRs que piden tu revisión y arma la cola
@@ -69,6 +76,7 @@ Revisión de los PRs del equipo (solo el tech lead: review.enabled: true en su s
   sq pr post -task N [-message F] [-dry-run] publica los cambios pedidos (o un comentario)
   sq pr merge -task N [-dry-run]             aprueba y hace squash and merge si las reglas lo permiten
   sq pr metrics [-since 720h]                cuánto te libera la squad
+  sq pr shadow [-ref owner/repo#N] [-reviewer LOGIN]   revisa en sombra un PR ya cerrado y compara con el humano
 
 Linear (solo lectura, con tu API key personal):
   sq linear issue -id AI-611 [-comments]     la tarea completa
@@ -90,8 +98,12 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, gh github.Runner) int {
 	a := app{stdin: stdin, stdout: stdout, gh: gh}
 	err := a.dispatch(ctx, args)
+	var help commandHelp
 	switch {
 	case err == nil:
+		return 0
+	case errors.As(err, &help):
+		fmt.Fprint(stdout, help.text())
 		return 0
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(stdout, helpText)
@@ -123,7 +135,7 @@ func (a app) fail(err error, usage bool) {
 
 // usageHint dice cómo ver la ayuda del comando que falló.
 func usageHint(args []string) string {
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") && args[0] != "help" && groupHelp(args[0]) != "" {
 		return "Ayuda: sq help " + args[0]
 	}
 	return "Ayuda: sq help"
@@ -139,6 +151,9 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return flag.ErrHelp
 	}
+	if args[0] == "help" || isHelpFlag(args[0]) {
+		return a.help(ctx, args[1:])
+	}
 	cmd := args[0]
 	if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
 		cmd += " " + args[1]
@@ -148,8 +163,6 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 	switch cmd {
 	case "version":
 		return a.print(map[string]string{"version": Version})
-	case "help", "-h", "--help":
-		return flag.ErrHelp
 	case "config validate":
 		return a.configValidate(rest)
 	case "config show":
@@ -198,6 +211,18 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.delegate(ctx, rest)
 	case "result check":
 		return a.resultCheck(ctx, rest)
+	case "backup":
+		return a.backup(ctx, rest)
+	case "clean":
+		return a.clean(rest)
+	case "lessons add":
+		return a.lessonsAdd(ctx, rest)
+	case "lessons list":
+		return a.lessonsList(ctx, rest)
+	case "lessons retire":
+		return a.lessonsRetire(ctx, rest)
+	case "templates export":
+		return a.templatesExport(rest)
 	case "skills install":
 		return a.skillsInstall(rest)
 	case "pr sync":
@@ -212,6 +237,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.prPost(ctx, rest)
 	case "pr merge":
 		return a.prMerge(ctx, rest)
+	case "pr shadow":
+		return a.prShadow(ctx, rest)
 	case "pr metrics":
 		return a.prMetrics(ctx, rest)
 	case "linear issue":
@@ -220,6 +247,10 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.linearMine(ctx, rest)
 	case "linear sweep":
 		return a.linearSweep(ctx, rest)
+	}
+	// sq task -h, sq pr --help: la ayuda del grupo.
+	if g := groupHelp(args[0]); g != "" && (len(rest) == 0 || isHelpFlag(rest[0])) {
+		return commandHelp{group: g}
 	}
 	return fmt.Errorf("%w: comando %q desconocido", errUsage, cmd)
 }
@@ -239,10 +270,74 @@ func flags(name string) *flag.FlagSet {
 	return fs
 }
 
+// commandHelp pide mostrar la ayuda de un comando (sus opciones) o de un
+// grupo de comandos (sus líneas de la ayuda general).
+type commandHelp struct {
+	fs    *flag.FlagSet
+	group string
+}
+
+func (h commandHelp) Error() string { return "ayuda" }
+
+func (h commandHelp) text() string {
+	if h.fs == nil {
+		return h.group
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "sq %s\n", h.fs.Name())
+	if g := groupHelp(h.fs.Name()); g != "" {
+		b.WriteString("\n" + g)
+	}
+	b.WriteString("\nOpciones:\n")
+	h.fs.SetOutput(&b)
+	h.fs.PrintDefaults()
+	h.fs.SetOutput(io.Discard)
+	return b.String()
+}
+
+func isHelpFlag(s string) bool { return s == "-h" || s == "-help" || s == "--help" }
+
+// groupHelp devuelve las líneas de la ayuda general que hablan de un comando
+// o de un grupo ("task", "pr merge"), con sus líneas de continuación.
+func groupHelp(prefix string) string {
+	var b strings.Builder
+	in := false
+	for line := range strings.SplitSeq(helpText, "\n") {
+		switch {
+		case strings.HasPrefix(line, "  sq "+prefix+" ") || strings.HasPrefix(line, "  sq "+prefix+"|") || line == "  sq "+prefix:
+			in = true
+		case strings.HasPrefix(line, "  sq ") || strings.TrimSpace(line) == "" || !strings.HasPrefix(line, "   "):
+			in = false
+		}
+		if in {
+			b.WriteString(line + "\n")
+		}
+	}
+	return b.String()
+}
+
+// help atiende "sq help [comando]": sin argumentos la ayuda general; con un
+// comando, sus opciones; con un grupo, sus comandos.
+func (a app) help(ctx context.Context, rest []string) error {
+	if len(rest) == 0 {
+		return flag.ErrHelp
+	}
+	if strings.HasPrefix(rest[0], "-") {
+		return flag.ErrHelp
+	}
+	topic := rest[:min(len(rest), 2)]
+	err := a.dispatch(ctx, append(slices.Clone(topic), "-h"))
+	var h commandHelp
+	if errors.As(err, &h) {
+		return err
+	}
+	return fmt.Errorf("%w: no hay ayuda para %q: corre sq help para ver los comandos", errUsage, strings.Join(topic, " "))
+}
+
 func parse(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return err
+			return commandHelp{fs: fs}
 		}
 		return fmt.Errorf("%w: %s: %v", errUsage, fs.Name(), err)
 	}

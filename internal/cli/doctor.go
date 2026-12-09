@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
@@ -17,6 +18,7 @@ import (
 
 	squadron "github.com/BryanSuarez/squadron-ai"
 	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/models"
 	"github.com/BryanSuarez/squadron-ai/internal/store"
 )
 
@@ -46,6 +48,7 @@ func (a app) doctor(ctx context.Context, args []string) error {
 	home, _ := os.UserHomeDir()
 	claudeDir := flagSet.String("claude-dir", filepath.Join(home, ".claude", "skills"), "skills de Claude")
 	codexDir := flagSet.String("codex-dir", filepath.Join(home, ".codex", "skills"), "skills de Codex")
+	catalogPath := flagSet.String("catalog", "", "JSON de orchestrator_capabilities de T3 Code: revisa que la squad pueda delegar; - = stdin")
 	if err := parse(flagSet, args); err != nil {
 		return err
 	}
@@ -61,6 +64,9 @@ func (a app) doctor(ctx context.Context, args []string) error {
 		toolCheck("claude", "Claude Code", "instala Claude Code: https://claude.com/claude-code"),
 		toolCheck("codex", "Codex", "instala Codex: npm install -g @openai/codex"),
 		a.releaseCheck(ctx),
+	}
+	if *catalogPath != "" {
+		checks = append(checks, a.catalogCheck(*cfgPath, *catalogPath))
 	}
 	ok := true
 	for _, c := range checks {
@@ -349,4 +355,85 @@ func olderThan(current, latest string) (older, known bool) {
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	return s
+}
+
+// catalogCheck revisa, con el catálogo de T3 Code a la vista, que la squad
+// pueda trabajar: que haya dos familias de proveedor (la revisión cruzada no
+// cierra con una sola) y que cada rol tenga un modelo donde correr. Sin esto,
+// el primer aviso llega a mitad de una tarea, cuando sq delegate se niega.
+func (a app) catalogCheck(cfgPath, catalogPath string) Check {
+	c := Check{Name: "catalog"}
+	cfg, err := loadConfig(cfgPath)
+	if err != nil {
+		c.Status, c.Detail = checkWarn, "no se revisó: la configuración no carga"
+		return c
+	}
+	data, err := readInput(a.stdin, catalogPath)
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		return c
+	}
+	cat, err := models.ParseCatalog(data)
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		c.Fix = "guarda en un archivo la respuesta completa de orchestrator_capabilities de T3 Code"
+		return c
+	}
+	var families, instances []string
+	for _, p := range cat.Providers {
+		if !p.CanRunChildTask {
+			continue
+		}
+		instances = append(instances, p.ID)
+		if f := cat.Family(p.ID); !slices.Contains(families, f) {
+			families = append(families, f)
+		}
+	}
+	slices.Sort(families)
+	if len(families) == 0 {
+		c.Status, c.Detail = checkError, "ningún proveedor del catálogo puede correr agentes"
+		c.Fix = "conecta Claude Code y Codex en T3 Code"
+		return c
+	}
+	var unresolved, single []string
+	firstWhy := ""
+	for _, name := range slices.Sorted(maps.Keys(cfg.Roles)) {
+		r, candidates, _ := cfg.Role(name)
+		res, err := cat.Resolve(candidates, cfg.Constraints(r, nil, ""))
+		if err != nil {
+			if firstWhy == "" && len(res.Skipped) > 0 {
+				firstWhy = fmt.Sprintf(" (p. ej. %s: %s)", name, res.Skipped[0].Reason)
+			}
+			unresolved = append(unresolved, name)
+			continue
+		}
+		// Un rol de revisión cruzada necesita poder salir de otra familia.
+		if r.CrossProvider {
+			if _, err := cat.Resolve(candidates, cfg.Constraints(r, []string{res.Family}, "")); err != nil {
+				single = append(single, fmt.Sprintf("%s (solo %s)", name, res.Family))
+			}
+		}
+	}
+	detail := fmt.Sprintf("%d familias de proveedor (%s); %d de %d roles tienen modelo",
+		len(families), strings.Join(families, ", "), len(cfg.Roles)-len(unresolved), len(cfg.Roles))
+	var problems []string
+	if len(unresolved) > 0 {
+		problems = append(problems, "sin dónde correr: "+shortList(unresolved, 6)+firstWhy)
+	}
+	if len(single) > 0 {
+		problems = append(problems, "no pueden revisar a su propia familia: "+shortList(single, 6))
+	}
+	switch {
+	case len(families) < 2:
+		c.Status = checkError
+		c.Detail = detail + "; la revisión cruzada exige dos familias"
+		c.Fix = "conecta el otro proveedor (Claude Code o Codex) en T3 Code"
+	case len(problems) > 0:
+		c.Status = checkWarn
+		c.Detail = detail + "; " + strings.Join(problems, "; ")
+		c.Fix = "ajusta profiles (modelos que sí tienes) o provider_tools (qué instancia tiene cada herramienta) en ~/.squadron/squadron.yaml; instancias de tu T3: " + strings.Join(instances, ", ")
+	default:
+		c.Status, c.Detail = checkOK, detail
+	}
+	return c
 }

@@ -205,6 +205,38 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (PR, 
 	return pr, nil
 }
 
+// HumanReview es una revisión ya publicada en un PR.
+type HumanReview struct {
+	Login string    `json:"login"`
+	State string    `json:"state"` // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
+	SHA   string    `json:"sha"`
+	At    time.Time `json:"at"`
+	Body  string    `json:"body"` // solo el comienzo: alcanza para saber quién la escribió
+}
+
+const reviewsJQ = `.[] | {login: .user.login, state: .state, sha: .commit_id, at: .submitted_at, body: ((.body // "") | .[0:120])}`
+
+// Reviews devuelve las revisiones publicadas en un PR, en orden.
+func (c *Client) Reviews(ctx context.Context, repo string, number int) ([]HumanReview, error) {
+	out, err := c.run(ctx, nil, nil, "api", "--paginate",
+		fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number), "--jq", reviewsJQ)
+	if err != nil {
+		return nil, err
+	}
+	var reviews []HumanReview
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		var r HumanReview
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return nil, fmt.Errorf("leer las revisiones de %s: %w", Ref(repo, number), err)
+		}
+		reviews = append(reviews, r)
+	}
+	return reviews, nil
+}
+
 // filesJQ emite una línea por ruta: "f<TAB>líneas cambiadas<TAB>ruta" y, si
 // es un renombre, "p<TAB>ruta de origen". Las rutas pueden tener espacios.
 const filesJQ = `.[] | "f\t" + ((.additions + .deletions) | tostring) + "\t" + .filename, (if .previous_filename then "p\t" + .previous_filename else empty end)`

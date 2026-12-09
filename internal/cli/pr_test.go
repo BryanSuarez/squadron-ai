@@ -26,6 +26,7 @@ type fakeGH struct {
 	files              string // lista de archivos del PR; vacía = dos archivos chicos
 	additions, changed int    // tamaño del PR; cero = 90 líneas en 2 archivos
 	postErr            error  // publicar una revisión (no la aprobación) falla con este error
+	reviews            string // revisiones ya publicadas en el PR, una por línea (JSON)
 }
 
 func newFakeGH() *fakeGH {
@@ -47,6 +48,8 @@ func (f *fakeGH) run(_ context.Context, stdin []byte, env []string, args ...stri
 			"baseRefName":"main","additions":%d,"deletions":10,"changedFiles":%d,"mergeable":"MERGEABLE",
 			"mergedBy":null,"createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-02T10:00:00Z",
 			"statusCheckRollup":[%s]}`, f.state, f.sha, max(f.additions, 90), max(f.changed, 2), f.checks)), nil
+	case strings.HasPrefix(joined, "api --paginate") && strings.Contains(joined, "/reviews"):
+		return []byte(f.reviews), nil
 	case strings.HasPrefix(joined, "api --paginate") && f.files != "":
 		return []byte(f.files), nil
 	case strings.HasPrefix(joined, "api --paginate"):
@@ -950,5 +953,99 @@ func TestPRPartsRefusesSmallPRs(t *testing.T) {
 	e.ok("", "pr", "sync")
 	if r := e.sq("", "pr", "parts", "-task", "1"); r.code != 1 || !strings.Contains(r.stderr, "cabe en una sola parte") {
 		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+}
+
+const (
+	shadowApprove = `{"status":"ok","summary":"Cumple la tarea.","verdict":"approve","findings":[]}`
+	shadowChanges = `{"status":"ok","summary":"Falta validar la entrada.","verdict":"request_changes","findings":[{"severity":"blocker","file":"src/ranking.ts","line":3,"message":"no valida el límite"}]}`
+)
+
+func jsonBlock(s string) string { return "```json\n" + s + "\n```\n" }
+
+// Una revisión en sombra repite un PR ya cerrado, compara con el humano y
+// nunca toca GitHub.
+func TestPRShadowComparesWithTheHuman(t *testing.T) {
+	gh := newFakeGH()
+	e := prEnv{t: t, gh: gh, db: filepath.Join(t.TempDir(), "sq.db")}
+	if r := e.sq("", "pr", "shadow", "-ref", "acme/app#42"); r.code != 2 || !strings.Contains(r.stderr, "sigue abierto") {
+		t.Fatalf("un PR abierto no se revisa en sombra: code %d: %s", r.code, r.stderr)
+	}
+	gh.state = "MERGED"
+	// Solo hay una revisión de la squad (con la cuenta del humano) y un
+	// comentario: nada con qué comparar.
+	gh.reviews = `{"login":"lead","state":"CHANGES_REQUESTED","sha":"sha0","at":"2026-12-01T11:00:00Z","body":"🤖 **Revisión automatizada (SquadronAI)** · commit sha0"}
+{"login":"dev2","state":"COMMENTED","sha":"sha1","at":"2026-12-01T12:00:00Z","body":"ojo con esto"}
+{"login":"dev1","state":"APPROVED","sha":"sha1","at":"2026-12-01T12:30:00Z","body":"me apruebo"}`
+	if r := e.sq("", "pr", "shadow", "-ref", "acme/app#42"); r.code == 0 || !strings.Contains(r.stderr, "no hay con qué comparar") {
+		t.Fatalf("sin veredicto humano no hay sombra: code %d: %s", r.code, r.stderr)
+	}
+	gh.reviews += `
+{"login":"lead","state":"APPROVED","sha":"sha1","at":"2026-12-01T13:00:00Z","body":"listo"}`
+	out := e.ok("", "pr", "shadow", "-ref", "acme/app#42")
+	sh := out["shadow"].(map[string]any)
+	if out["comparedWith"] != "lead" || sh["outcome"] != "pending" || sh["human"] != nil {
+		t.Fatalf("la sombra arranca pendiente y sin revelar el veredicto humano: %v", out)
+	}
+
+	// No entra a la cola ni a las métricas, y el encargo avisa que es sombra.
+	if q := e.ok("", "pr", "sync")["queue"].([]any); len(q) != 0 {
+		t.Fatalf("una sombra no va a la cola: %v", q)
+	}
+	briefs := filepath.Join(filepath.Dir(e.db), "briefs")
+	d := e.ok("", "delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", catalog, "-brief-dir", briefs)
+	brief, err := os.ReadFile(d["briefPath"].(string))
+	if err != nil || !strings.Contains(string(brief), "Revisión en sombra") {
+		t.Fatalf("el encargo debe avisar que es una sombra: %v\n%s", err, brief)
+	}
+	a1 := d["assignment"].(map[string]any)
+	a2, _ := e.delegate(a1["provider"].(string))
+	e.ok(jsonBlock(shadowApprove), "pr", "verdict", "-assignment", fmt.Sprint(int(a1["id"].(float64))))
+	last := e.ok(jsonBlock(shadowChanges), "pr", "verdict", "-assignment", fmt.Sprint(a2))
+	if got := last["shadow"].(map[string]any); got["outcome"] != "split" || len(got["blockers"].([]any)) != 1 {
+		t.Fatalf("un revisor aprueba y el otro no: split con lo que bloquearía: %v", got)
+	}
+
+	for _, cmd := range [][]string{{"pr", "post", "-task", "1"}, {"pr", "merge", "-task", "1"}, {"pr", "parts", "-task", "1"}} {
+		if r := e.sq("", cmd...); r.code != 2 || !strings.Contains(r.stderr, "sombra") {
+			t.Fatalf("%v debe negarse en una sombra: code %d: %s", cmd, r.code, r.stderr)
+		}
+	}
+	if len(gh.posted)+len(gh.approvals) != 0 || gh.called("pr merge") {
+		t.Fatalf("una sombra no toca GitHub: %v", gh.calls)
+	}
+	rep := e.ok("", "pr", "shadow")
+	if rep["compared"].(float64) != 1 || rep["split"].(float64) != 1 || rep["agreement"].(float64) != 0 {
+		t.Fatalf("informe = %v", rep)
+	}
+	if m := e.ok("", "pr", "metrics"); m["prs"].(float64) != 0 || m["reviewed"].(float64) != 0 {
+		t.Fatalf("las sombras no cuentan en las métricas: %v", m)
+	}
+}
+
+// Los dos revisores aprueban lo que el humano aprobó: coinciden. Y un PR que
+// la squad ya revisó de verdad no se repite en sombra.
+func TestPRShadowAgreement(t *testing.T) {
+	gh := newFakeGH()
+	gh.state = "MERGED"
+	gh.reviews = `{"login":"lead","state":"APPROVED","sha":"sha0","at":"2026-12-01T13:00:00Z","body":"ok"}`
+	e := prEnv{t: t, gh: gh, db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "shadow", "-ref", "acme/app#42", "-reviewer", "LEAD")
+	e.review(jsonBlock(shadowApprove), jsonBlock(shadowApprove))
+	rep := e.ok("", "pr", "shadow")
+	first := rep["reviews"].([]any)[0].(map[string]any)
+	if rep["agree"].(float64) != 1 || rep["agreement"].(float64) != 1 || first["human"] != "approve" || first["staleHuman"] != true {
+		t.Fatalf("informe = %v", rep)
+	}
+	if r := e.sq("", "task", "show", "-id", "1"); !strings.Contains(r.stdout, `"state": "closed"`) {
+		t.Fatalf("una sombra terminada se cierra: %s", r.stdout)
+	}
+
+	real := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	real.ok("", "pr", "sync")
+	real.gh.state = "MERGED"
+	real.gh.reviews = gh.reviews
+	if r := real.sq("", "pr", "shadow", "-ref", "acme/app#42"); r.code != 2 || !strings.Contains(r.stderr, "de verdad") {
+		t.Fatalf("un PR ya revisado por la squad no se repite en sombra: code %d: %s", r.code, r.stderr)
 	}
 }

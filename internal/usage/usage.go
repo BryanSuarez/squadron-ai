@@ -1,9 +1,10 @@
 // Package usage lee cuántos tokens gastó cada agente de la squad, desde los
 // registros que Claude Code y Codex guardan en disco.
 //
-// Un registro es de la squad si su primer mensaje de usuario es un encargo de
-// sq ("# Rol: <rol> · SquadronAI"). Así no se cuentan otras conversaciones,
-// aunque mencionen la squad más adelante.
+// Un registro es de un especialista si su primer mensaje de usuario es un
+// encargo de sq ("# Rol: <rol> · SquadronAI"), y del tech lead si sq le
+// respondió con la marca de una tarea (lead.go). Así no se cuentan otras
+// conversaciones, aunque mencionen la squad más adelante.
 package usage
 
 import (
@@ -29,6 +30,10 @@ type Record struct {
 	OutputTokens int64     `json:"outputTokens"` // incluye razonamiento
 	StartedAt    time.Time `json:"startedAt"`
 	FinishedAt   time.Time `json:"finishedAt"`
+	// TaskStamp viene solo en los registros del hilo del tech lead: el
+	// instante de creación de la tarea según la marca que leyó. Quien guarda
+	// el registro comprueba que coincida con la tarea de su base.
+	TaskStamp int64 `json:"-"`
 }
 
 var (
@@ -187,6 +192,11 @@ func ScanClaude(root string, since time.Time) (out []Record, skipped []string, e
 			continue
 		}
 		if !seen {
+			lead, err := leadClaude(p)
+			if err != nil {
+				skipped = append(skipped, p+": "+err.Error())
+			}
+			out = append(out, lead...)
 			continue
 		}
 		byModel := map[string]*Record{}
@@ -254,6 +264,11 @@ func ScanCodex(root string, since time.Time) (out []Record, skipped []string, er
 			continue
 		}
 		if !seen {
+			lead, err := leadCodex(p)
+			if err != nil {
+				skipped = append(skipped, p+": "+err.Error())
+			}
+			out = append(out, lead...)
 			continue
 		}
 		if total != nil {

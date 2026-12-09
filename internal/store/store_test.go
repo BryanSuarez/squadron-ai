@@ -210,3 +210,71 @@ func TestMoveTaskToTheSameStateIsANoOp(t *testing.T) {
 		t.Fatalf("eventos = %d, err = %v", events, err)
 	}
 }
+
+// Backup deja una copia que se puede abrir y tiene los datos; no pisa otra.
+func TestBackup(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(ctx, filepath.Join(dir, "sq.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.AddTask(ctx, task.KindIssue, "AI-1", "t", ""); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "copia.db")
+	if err := s.Backup(ctx, dest); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dest); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("la copia debe quedar privada: %v %v", info, err)
+	}
+	c, err := Open(ctx, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.TaskByRef(ctx, "AI-1"); err != nil {
+		t.Fatalf("la copia no tiene la tarea: %v", err)
+	}
+	if err := s.Backup(ctx, dest); err == nil {
+		t.Fatal("un respaldo no debe pisar otro")
+	}
+	if err := Health(ctx, dest); err != nil {
+		t.Fatalf("la copia debe estar sana: %v", err)
+	}
+}
+
+// Al abrir una base de una versión anterior queda una copia de cómo estaba.
+func TestOpenBacksUpBeforeMigrating(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sq.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddTask(ctx, task.KindIssue, "AI-1", "t", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Se simula una base de la versión anterior: sin las tablas de la
+	// última migración y con su número de versión.
+	prev := len(migrations) - 1
+	for _, stmt := range []string{"DROP TABLE lessons", "DROP TABLE shadow_reviews", fmt.Sprintf("PRAGMA user_version = %d", prev)} {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	backup := fmt.Sprintf("%s.antes-de-v%d", path, len(migrations))
+	if err := Health(ctx, backup); err != nil {
+		t.Fatalf("debía quedar una copia sana de antes de migrar: %v", err)
+	}
+	if _, err := s.TaskByRef(ctx, "AI-1"); err != nil {
+		t.Fatalf("la base migrada perdió la tarea: %v", err)
+	}
+}

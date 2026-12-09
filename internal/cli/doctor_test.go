@@ -389,3 +389,43 @@ func TestDoctorWarnsAboutRepeatedDefaults(t *testing.T) {
 		t.Fatalf("code %d, config = %+v", r.code, c)
 	}
 }
+
+// Con el catálogo de T3 a la vista, doctor dice si la squad puede delegar:
+// dos familias y un modelo para cada rol.
+func TestDoctorCatalog(t *testing.T) {
+	check := func(catalog string) Check {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "catalog.json")
+		if err := os.WriteFile(path, []byte(catalog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return app{}.catalogCheck(exampleConfig, path)
+	}
+	model := func(id string) string {
+		return `{"id":"` + id + `","options":[{"id":"effort","values":["low","medium","high","xhigh","max"]},{"id":"reasoningEffort","values":["low","medium","high","xhigh","max"]}]}`
+	}
+	provider := func(id, driver string, models ...string) string {
+		return `{"providerInstanceId":"` + id + `","driverKind":"` + driver + `","canRunChildTask":true,"constraints":[],"models":[` + strings.Join(models, ",") + `]}`
+	}
+	claude := provider("claudeAgent", "claudeAgent", model("claude-opus-5-5"), model("claude-sonnet-5-5"), model("claude-haiku-5-5"))
+	codex := provider("codex", "codex", model("gpt-6.2-sol"), model("gpt-6.2-astra"))
+
+	if c := check(`{"providers":[` + claude + `]}`); c.Status != checkError || !strings.Contains(c.Detail, "dos familias") {
+		t.Fatalf("una sola familia no alcanza para la revisión cruzada: %+v", c)
+	}
+	// La cuenta personal y la del hub de un mismo proveedor son una familia.
+	if c := check(`{"providers":[` + claude + `,` + provider("claudeHub", "claudeAgent", model("claude-opus-5-5")) + `]}`); c.Status != checkError {
+		t.Fatalf("dos instancias de la misma familia no son dos familias: %+v", c)
+	}
+	if c := check(`{"providers":[` + claude + `,` + codex + `]}`); c.Status == checkError || !strings.Contains(c.Detail, "2 familias") {
+		t.Fatalf("con las dos familias no es un error: %+v", c)
+	}
+	if c := check(`no es json`); c.Status != checkError || c.Fix == "" {
+		t.Fatalf("un catálogo ilegible es un error con arreglo: %+v", c)
+	}
+	// Un rol sin modelo disponible se avisa con su motivo.
+	c := check(`{"providers":[` + provider("claudeAgent", "claudeAgent", model("claude-haiku-5-5")) + `,` + codex + `]}`)
+	if c.Status != checkWarn || !strings.Contains(c.Detail, "sin dónde correr") || !strings.Contains(c.Fix, "claudeAgent, codex") {
+		t.Fatalf("roles sin modelo = %+v", c)
+	}
+}

@@ -17,6 +17,7 @@ import (
 	_ "modernc.org/sqlite" // driver en Go puro: no necesita cgo
 
 	"github.com/BryanSuarez/squadron-ai/internal/task"
+	"github.com/BryanSuarez/squadron-ai/internal/usage"
 )
 
 // Cada versión del esquema se agrega al final; nunca se edita una ya publicada.
@@ -42,13 +43,17 @@ var schemaV6 string
 //go:embed schema_v7.sql
 var schemaV7 string
 
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7}
+//go:embed schema_v8.sql
+var schemaV8 string
+
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6, schemaV7, schemaV8}
 
 var ErrNotFound = errors.New("no existe")
 
 type Store struct {
-	db  *sql.DB
-	now func() time.Time // reemplazable en pruebas
+	db   *sql.DB
+	now  func() time.Time // reemplazable en pruebas
+	path string
 }
 
 // Open abre (o crea) la base y aplica las migraciones pendientes.
@@ -66,7 +71,7 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{db: db, now: time.Now}
+	s := &Store{db: db, now: time.Now, path: path}
 	// La primera operación abre la conexión y pasa la base a WAL, y ese
 	// cambio no espera el busy_timeout: si otro sq está abriendo la misma
 	// base en ese instante, responde "locked" de inmediato. Se reintenta un
@@ -99,6 +104,19 @@ func Open(ctx context.Context, path string) (*Store, error) {
 }
 
 func (s *Store) Close() error { return s.db.Close() }
+
+// Backup deja en dest una copia consistente de la base, aunque otros
+// procesos sq estén escribiendo (VACUUM INTO toma una foto). dest no debe
+// existir.
+func (s *Store) Backup(ctx context.Context, dest string) error {
+	if _, err := os.Lstat(dest); err == nil {
+		return fmt.Errorf("%s ya existe: un respaldo no pisa otro", dest)
+	}
+	if _, err := s.db.ExecContext(ctx, "VACUUM INTO ?", dest); err != nil {
+		return err
+	}
+	return os.Chmod(dest, 0o600)
+}
 
 // isBusy indica que SQLite no pudo tomar un bloqueo que otro proceso tiene.
 func isBusy(err error) bool {
@@ -139,6 +157,25 @@ var ErrNewerSchema = errors.New("la base es de una versión más nueva de sq")
 // varios procesos abren a la vez una base vieja, solo uno aplica cada
 // migración y los demás la encuentran hecha.
 func (s *Store) migrate(ctx context.Context) error {
+	// Antes de cambiar el esquema de una base con historia se deja una
+	// copia: si la versión nueva trae un problema, se vuelve al binario
+	// anterior con su base tal como estaba. Va fuera de la transacción
+	// porque VACUUM INTO no corre dentro de una.
+	var version int
+	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version > 0 && version < len(migrations) && s.path != "" {
+		dest := fmt.Sprintf("%s.antes-de-v%d", s.path, len(migrations))
+		if _, err := os.Lstat(dest); errors.Is(err, os.ErrNotExist) {
+			if err := s.Backup(ctx, dest); err != nil && !isBusy(err) {
+				// Otro proceso pudo crearla en el mismo instante: basta una.
+				if _, serr := os.Lstat(dest); serr != nil {
+					return fmt.Errorf("respaldo antes de migrar: %w", err)
+				}
+			}
+		}
+	}
 	for {
 		done, err := s.migrateOne(ctx)
 		if err != nil || done {
@@ -183,6 +220,9 @@ type Task struct {
 	State     task.State `json:"state"`
 	CreatedAt time.Time  `json:"createdAt"`
 	UpdatedAt time.Time  `json:"updatedAt"`
+	// Thread es la marca con la que sq reconoce, en los registros de Claude
+	// y Codex, el hilo que orquesta esta tarea, para cobrarle su consumo.
+	Thread string `json:"thread,omitempty"`
 }
 
 // AddTask es idempotente por ref: si la tarea ya existe, la devuelve tal
@@ -364,5 +404,6 @@ func scanTask(row scanner) (Task, error) {
 		return Task{}, err
 	}
 	t.CreatedAt, t.UpdatedAt = time.UnixMilli(created), time.UnixMilli(updated)
+	t.Thread = usage.Mark(t.Ref, t.CreatedAt)
 	return t, nil
 }

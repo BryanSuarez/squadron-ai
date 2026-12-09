@@ -351,6 +351,13 @@ var severityRank = map[string]int{"blocker": 0, "major": 1, "minor": 2, "nit": 3
 
 const header = "🤖 **Revisión automatizada (SquadronAI)**"
 
+// FromSquad dice si el cuerpo de una revisión publicada en GitHub lo escribió
+// la squad. Sale con la cuenta del humano, así que solo el encabezado la
+// distingue de una revisión que escribió él.
+func FromSquad(body string) bool {
+	return strings.Contains(body, "Revisión automatizada (SquadronAI)")
+}
+
 type spot struct {
 	file     string
 	line     int

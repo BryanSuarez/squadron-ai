@@ -208,6 +208,16 @@ func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, 
 	if err != nil {
 		return 0, 0, nil, err
 	}
+	// Un hilo de tech lead solo cuenta si su marca es de una tarea de esta
+	// base: la misma referencia y el mismo instante de creación.
+	foreign := func(r usage.Record) bool {
+		if r.TaskStamp == 0 {
+			return false
+		}
+		t, err := s.TaskByRef(ctx, r.Ref)
+		return err != nil || t.CreatedAt.UnixMilli() != r.TaskStamp
+	}
+	cl, cx = slices.DeleteFunc(cl, foreign), slices.DeleteFunc(cx, foreign)
 	if err := s.SaveUsage(ctx, append(cl, cx...)); err != nil {
 		return 0, 0, nil, err
 	}
@@ -262,9 +272,11 @@ func (a app) usageReport(ctx context.Context, args []string) error {
 		return err
 	}
 	var total struct {
-		Runs                                    int
-		InputTokens, CachedTokens, OutputTokens int64
-		Minutes                                 float64
+		Runs         int     `json:"runs"`
+		InputTokens  int64   `json:"inputTokens"`
+		CachedTokens int64   `json:"cachedTokens"`
+		OutputTokens int64   `json:"outputTokens"`
+		Minutes      float64 `json:"minutes"`
 	}
 	// costUsd suma solo los modelos con precio en pricing; los demás van en
 	// unpricedModels para que nadie confunda "sin precio" con "gratis".
@@ -283,7 +295,15 @@ func (a app) usageReport(ctx context.Context, args []string) error {
 		}
 	}
 	slices.Sort(unpriced)
-	return a.print(map[string]any{"rows": rows, "total": total, "costUsd": cost, "unpricedModels": unpriced})
+	// Listas vacías como [] y no null: los agentes leen el JSON tal cual.
+	if unpriced == nil {
+		unpriced = []string{}
+	}
+	out := map[string]any{"rows": rows, "total": total, "costUsd": cost, "unpricedModels": unpriced}
+	if len(rows) == 0 {
+		out["rows"] = []any{}
+	}
+	return a.print(out)
 }
 
 func (a app) trust(ctx context.Context, args []string) error {

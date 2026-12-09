@@ -266,7 +266,7 @@ func TestUsageScanAndReport(t *testing.T) {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
 	}
 	r = run(t, "", "usage", "report", "-db", db, "-ref", "AI-611")
-	if r.code != 0 || !strings.Contains(r.stdout, `"OutputTokens": 588`) {
+	if r.code != 0 || !strings.Contains(r.stdout, `"outputTokens": 588`) {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
 	}
 }
@@ -629,5 +629,118 @@ func TestConfigShow(t *testing.T) {
 	}
 	if strings.Contains(r.stdout, "valor-que-no-debe-salir") || strings.Contains(r.stdout, "SQ_BOT") {
 		t.Fatalf("config show no debe mostrar la cuenta de servicio: %s", r.stdout)
+	}
+}
+
+// Cada comando tiene su ayuda: sus opciones, no la ayuda general entera.
+func TestHelpPerCommand(t *testing.T) {
+	for _, args := range [][]string{{"pr", "merge", "-h"}, {"help", "pr", "merge"}} {
+		r := run(t, "", args...)
+		if r.code != 0 || !strings.Contains(r.stdout, "-dry-run") || !strings.Contains(r.stdout, "sq pr merge") || strings.Contains(r.stdout, "sq task add") {
+			t.Fatalf("%v: code %d: %s", args, r.code, r.stdout)
+		}
+	}
+	for _, args := range [][]string{{"help", "task"}, {"task", "-h"}, {"task"}} {
+		r := run(t, "", args...)
+		if r.code != 0 || !strings.Contains(r.stdout, "sq task classify") || strings.Contains(r.stdout, "sq pr sync") {
+			t.Fatalf("%v: code %d: %s", args, r.code, r.stdout)
+		}
+	}
+	if r := run(t, "", "help"); r.code != 0 || !strings.Contains(r.stdout, "sq pr sync") || !strings.Contains(r.stdout, "sq task add") {
+		t.Fatalf("la ayuda general debe listar todo: %s", r.stdout)
+	}
+	if r := run(t, "", "help", "nada"); r.code != 2 || !strings.Contains(r.stderr, "sq help") {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	// Todos los comandos de la ayuda general responden a -h con sus opciones.
+	for line := range strings.SplitSeq(helpText, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "sq" || !strings.HasPrefix(line, "  sq ") {
+			continue
+		}
+		cmd := []string{f[1]}
+		switch f[1] {
+		case "version":
+			continue
+		case "doctor", "update", "trust", "delegate", "backup", "clean": // comandos de una sola palabra
+		default:
+			cmd = append(cmd, strings.Split(f[2], "|")[0])
+		}
+		if r := run(t, "", append(cmd, "-h")...); r.code != 0 || !strings.Contains(r.stdout, "Opciones:") {
+			t.Errorf("sq %s -h: code %d: %s%s", strings.Join(cmd, " "), r.code, r.stdout, r.stderr)
+		}
+	}
+}
+
+// Las plantillas viajan en el binario: quien no clonó el repo las saca de ahí.
+func TestTemplatesExport(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plantillas")
+	r := run(t, "", "templates", "export", "-dir", dir)
+	if r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	for _, f := range []string{"github/pull_request_template.md", "github/workflows/pr-first-pass.yml", "t3/sq-barrido"} {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil {
+			t.Fatalf("falta %s: %v", f, err)
+		}
+		if f == "t3/sq-barrido" && info.Mode().Perm()&0o100 == 0 {
+			t.Fatalf("el script del barrido debe quedar ejecutable: %v", info.Mode())
+		}
+	}
+}
+
+// El tope de gasto cuenta también el hilo que orquesta la tarea, no solo los
+// agentes delegados; una marca de otra base no se le cobra a nadie.
+func TestBudgetCountsTheLeadThread(t *testing.T) {
+	dir := t.TempDir()
+	db, briefs := filepath.Join(dir, "sq.db"), filepath.Join(dir, "briefs")
+	cfg := filepath.Join(dir, "squadron.yaml")
+	if err := os.WriteFile(cfg, []byte("version: 1\npolicy:\n  task_budget_tokens: 1000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sq := func(args ...string) cmdResult {
+		t.Helper()
+		return run(t, "", append(args, "-config", cfg, "-db", db)...)
+	}
+	r := run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-900", "-title", "Spike")
+	var added struct{ Task struct{ Thread string } }
+	if err := json.Unmarshal([]byte(r.stdout), &added); err != nil || !strings.HasPrefix(added.Task.Thread, "sq-task:AI-900@") {
+		t.Fatalf("task add debe imprimir la marca del hilo: %v: %s", err, r.stdout)
+	}
+	if r := sq("task", "classify", "-id", "1", "-type", "report", "-note", "spike"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	triage := []string{"delegate", "-role", "linear-ops", "-task", "1", "-catalog", "../models/testdata/capabilities.json", "-brief-dir", briefs}
+	if r := sq(triage...); r.code != 0 || !strings.Contains(r.stdout, added.Task.Thread) {
+		t.Fatalf("delegate debe pasar e imprimir la marca: code %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+
+	logs := filepath.Join(os.Getenv("HOME"), ".claude", "projects", "hilo-lead")
+	t.Cleanup(func() { os.RemoveAll(logs) })
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	thread := func(name, mark string) {
+		t.Helper()
+		log := `{"type":"user","timestamp":"2026-12-04T03:00:00.000Z","message":{"role":"user","content":"trabaja AI-900 con la squad"}}` + "\n" +
+			`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"{\"thread\": \"` + mark + `\"}"}]}}` + "\n" +
+			`{"type":"assistant","timestamp":"2026-12-04T03:01:00.000Z","message":{"id":"msg_lead","model":"claude-opus-5-5","usage":{"input_tokens":900,"cache_read_input_tokens":50000,"output_tokens":300}}}` + "\n"
+		if err := os.WriteFile(filepath.Join(logs, name), []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// La marca de otra base (misma referencia, otro instante) no cuenta.
+	thread("ajeno.jsonl", "sq-task:AI-900@1000000000000")
+	if r := sq(triage...); r.code != 0 {
+		t.Fatalf("un hilo de otra base no gasta el presupuesto de esta tarea: %s", r.stderr)
+	}
+	thread("lead.jsonl", added.Task.Thread)
+	r = sq(triage...)
+	if r.code == 0 || !strings.Contains(r.stderr, "1200 tokens (tope 1000)") {
+		t.Fatalf("el hilo del tech lead debía agotar el tope; code %d: %s", r.code, r.stderr)
+	}
+	if r := sq("usage", "report", "-ref", "AI-900"); !strings.Contains(r.stdout, `"role": "tech-lead"`) {
+		t.Fatalf("el informe debe mostrar el consumo del tech lead: %s", r.stdout)
 	}
 }

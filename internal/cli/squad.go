@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -232,7 +233,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	avoid := fs.String("avoid", "", "proveedores a evitar, separados por coma: instancia o driver; se evita toda su familia")
 	effort := fs.String("effort", "", "esfuerzo de razonamiento en lugar del del perfil")
 	part := fs.Int("part", 0, "parte a revisar de un PR repartido con sq pr parts")
-	catalogPath := fs.String("catalog", "", "JSON de orchestrator_capabilities")
+	catalogPath := fs.String("catalog", "", "JSON de orchestrator_capabilities; - = stdin")
 	contextPath := fs.String("context", "", "contexto para el agente; - = stdin")
 	briefDir := fs.String("brief-dir", "", "carpeta de los encargos (por defecto ~/.squadron/briefs)")
 	inline := fs.Bool("inline", false, "incluir el encargo completo en vez de un archivo")
@@ -288,17 +289,29 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	// encargo; el veredicto solo se acepta contra ese encargo.
 	var pr *github.PR
 	var plan []review.Part
+	isShadow := false
 	if in.Task != nil && in.Task.Kind == task.KindPRReview && r.Kind == "review" {
 		// El encargo fija el commit que se revisa: se lee de GitHub ahora y
 		// no de la foto del último sync, o los dos revisores gastarían sobre
 		// un commit que el autor ya reemplazó.
-		gh, _ := a.ghClient(c)
-		sp, err := refresh(ctx, c, s, gh, *in.Task)
-		if err != nil {
+		var sp store.StoredPR
+		var err error
+		if _, isShadow, err = s.Shadow(ctx, in.Task.ID); err != nil {
 			return err
 		}
-		if sp.PR.State != "OPEN" {
-			return fmt.Errorf("%s ya no está abierto en GitHub", in.Task.Ref)
+		if isShadow {
+			// Una sombra revisa un PR ya cerrado, tal como quedó guardado.
+			if sp, err = s.PullRequest(ctx, in.Task.ID); err != nil {
+				return err
+			}
+		} else {
+			gh, _ := a.ghClient(c)
+			if sp, err = refresh(ctx, c, s, gh, *in.Task); err != nil {
+				return err
+			}
+			if sp.PR.State != "OPEN" {
+				return fmt.Errorf("%s ya no está abierto en GitHub", in.Task.Ref)
+			}
 		}
 		rin, err := prInput(ctx, c, s, *in.Task, sp)
 		if err != nil {
@@ -306,7 +319,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		}
 		// Con el CI corriendo o en rojo, en borrador o con conflictos, la
 		// revisión se perdería: el autor va a empujar otro commit.
-		if as := review.Assess(rin); as.Next == review.NextWaitCI || as.Next == review.NextWaitAuthor {
+		if as := review.Assess(rin); !isShadow && (as.Next == review.NextWaitCI || as.Next == review.NextWaitAuthor) {
 			return fmt.Errorf("%s no está listo para revisar (%s): %s", in.Task.Ref, as.Next, strings.Join(as.Why, "; "))
 		}
 		pr = &sp.PR
@@ -332,7 +345,10 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		return err
 	}
 
-	catalog, err := os.ReadFile(*catalogPath)
+	if *catalogPath == "-" && *contextPath == "-" {
+		return fmt.Errorf("%w: -catalog y -context no pueden leer los dos de stdin: guarda uno en un archivo", errUsage)
+	}
+	catalog, err := readInput(a.stdin, *catalogPath)
 	if err != nil {
 		return err
 	}
@@ -357,6 +373,29 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		}
 		in.Context = string(data)
 	}
+	// Las correcciones que el humano pidió recordar viajan en cada encargo
+	// del rol: así una revisión rechazada no se repite en el PR siguiente.
+	// Un rol de triage se delega sin tarea y sin base abierta: se abre aquí.
+	if s == nil {
+		var err error
+		if s, err = openStore(ctx, *dbPath); err != nil {
+			return err
+		}
+		defer s.Close()
+	}
+	lessons, err := s.Lessons(ctx, *role, false)
+	if err != nil {
+		return err
+	}
+	if n := len(lessons); n > 0 {
+		lessons = lessons[max(0, n-maxLessonsInBrief):]
+		var b strings.Builder
+		b.WriteString("## Lecciones del tech lead humano\n\nCorrecciones que pidió recordar en trabajos anteriores. Tenlas en cuenta:\n\n")
+		for _, l := range lessons {
+			fmt.Fprintf(&b, "- %s\n", strings.ReplaceAll(l.Text, "\n", " "))
+		}
+		in.Context = b.String() + "\n" + in.Context
+	}
 	var assignment *store.Assignment
 	if pr != nil {
 		asg, err := s.AddAssignment(ctx, store.Assignment{TaskID: in.Task.ID,
@@ -371,6 +410,9 @@ func (a app) delegate(ctx context.Context, args []string) error {
 			files = plan[*part-1].Files
 		}
 		in.Context = reviewBrief(asg, *pr, files) + "\n" + in.Context
+		if isShadow {
+			in.Context = shadowNote + "\n" + in.Context
+		}
 	}
 	lib, err := library()
 	if err != nil {
@@ -400,6 +442,12 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		delegationID = d.ID
 	}
 
+	// La marca de la tarea: con ella sq reconoce este hilo en los registros
+	// y le cobra a la tarea lo que gasta el tech lead, no solo los agentes.
+	thread := ""
+	if in.Task != nil {
+		thread = in.Task.Thread
+	}
 	type delegateTask struct {
 		Title     string        `json:"title"`
 		Role      string        `json:"role"`
@@ -415,6 +463,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		Note         string            `json:"note,omitempty"`
 		Warning      string            `json:"warning,omitempty"`
 		BriefPath    string            `json:"briefPath,omitempty"`
+		Thread       string            `json:"thread,omitempty"`
 		Assignment   *store.Assignment `json:"assignment,omitempty"`
 		Delegate     delegateTask      `json:"delegate"`
 		Skipped      []models.Skip     `json:"skipped,omitempty"`
@@ -426,6 +475,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 		Note:         note,
 		Warning:      budgetWarning,
 		BriefPath:    briefPath,
+		Thread:       thread,
 		Assignment:   assignment,
 		Delegate:     delegateTask{title, r.Kind, brief.Isolation(r.Kind), res.Target, text},
 		Skipped:      res.Skipped,
@@ -609,4 +659,50 @@ func installSkill(name, dir string, force bool) error {
 		return err
 	}
 	return os.WriteFile(filepath.Join(dir, marker), []byte("instalada por sq skills install\n"), 0o644)
+}
+
+// templatesExport copia a una carpeta las plantillas que viajan en el
+// binario: la plantilla de PR y el workflow de primera revisión para los
+// repos del equipo, y el script del barrido. Quien instaló sq como binario no
+// tiene el repo clonado para copiarlas de ahí.
+func (a app) templatesExport(args []string) error {
+	flagSet := flags("templates export")
+	dir := flagSet.String("dir", "", "carpeta de destino; vacío = ~/.squadron/templates")
+	if err := parse(flagSet, args); err != nil {
+		return err
+	}
+	if *dir == "" {
+		home, err := config.Home()
+		if err != nil {
+			return err
+		}
+		*dir = filepath.Join(home, "templates")
+	}
+	written := []string{}
+	err := fs.WalkDir(squadron.Files, "templates", func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := fs.ReadFile(squadron.Files, p)
+		if err != nil {
+			return err
+		}
+		dest := filepath.Join(*dir, filepath.FromSlash(strings.TrimPrefix(p, "templates/")))
+		if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+			return err
+		}
+		mode := os.FileMode(0o644)
+		if bytes.HasPrefix(data, []byte("#!")) {
+			mode = 0o755 // los scripts quedan ejecutables
+		}
+		if err := os.WriteFile(dest, data, mode); err != nil {
+			return err
+		}
+		written = append(written, dest)
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	return a.print(map[string]any{"dir": *dir, "written": written})
 }
