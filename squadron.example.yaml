@@ -195,6 +195,10 @@ policy:
     - ".env*"
     - "**/secrets/**"
     - ".github/workflows/**"
+  # Las rutas sensibles de tu stack van aquí: se suman a las de arriba. Si
+  # escribes sensitive_paths en tu archivo, reemplazas la lista entera y
+  # pierdes las de fábrica (sq doctor te avisa).
+  extra_sensitive_paths: []
   max_changed_lines: 800
   # Tope de tokens nuevos por tarea, sumando todos sus agentes: entrada sin
   # caché más salida (la lectura de caché no cuenta). sq delegate lee los
@@ -216,6 +220,11 @@ review:
   # pida revisión. El tech lead la enciende en su squadron.yaml con
   # enabled: true (o `sq config init -tech-lead`).
   enabled: false
+  # Organizaciones o usuarios de GitHub (orgs) y repos sueltos owner/nombre
+  # (repos) cuyos PRs revisa la squad. Un PR de fuera no entra a la cola
+  # aunque te pidan revisión. Vacíos = sin límite; sq doctor lo avisa.
+  orgs: []
+  repos: []
   # calibration: cada revisión que la squad quiere publicar te llega primero a
   # ti (compuerta publish) y se publica solo el texto que apruebes. Pásalo a
   # publish cuando `sq trust` muestre que coincides con la squad.

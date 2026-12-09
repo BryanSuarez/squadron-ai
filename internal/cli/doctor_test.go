@@ -136,11 +136,19 @@ func TestDoctor(t *testing.T) {
 	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "apagada") {
 		t.Errorf("review de un dev = %+v", c)
 	}
+	// Encendida sin límite de organizaciones: avisa, porque cualquier PR entra.
 	if err := os.WriteFile(args[2], []byte("version: 1\nreview:\n  enabled: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, checks = checksByName(t, runGH(t, gh, args...).stdout)
-	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "encendida en modo calibration") {
+	if c := checks["review"]; c.Status != checkWarn || !strings.Contains(c.Fix, "review.orgs") {
+		t.Errorf("review sin límite = %+v", c)
+	}
+	if err := os.WriteFile(args[2], []byte("version: 1\nreview:\n  enabled: true\n  orgs: [acme]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks = checksByName(t, runGH(t, gh, args...).stdout)
+	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "encendida en modo calibration") || !strings.Contains(c.Detail, "acme") {
 		t.Errorf("review del tech lead = %+v", c)
 	}
 
@@ -318,6 +326,34 @@ func TestUpdateToNewPath(t *testing.T) {
 
 // Un squadron.yaml que copia el ejemplo funciona, pero congela los valores de
 // esta versión: doctor lo avisa sin fallar.
+// Escribir policy.sensitive_paths para agregar una ruta reemplaza la lista de
+// fábrica: doctor avisa qué rutas quedaron sin proteger y cómo sumarlas.
+func TestDoctorWarnsAboutDroppedSensitivePaths(t *testing.T) {
+	args := doctorEnv(t)
+	cfg := args[2]
+	gh := func(_ context.Context, _ []byte, _ []string, a ...string) ([]byte, error) {
+		if strings.Join(a, " ") == "auth status" {
+			return nil, nil
+		}
+		return []byte("v0.4.0\n"), nil
+	}
+	if err := os.WriteFile(cfg, []byte("version: 1\npolicy:\n  sensitive_paths: [Dockerfile]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks := checksByName(t, runGH(t, gh, args...).stdout)
+	c := checks["config"]
+	if c.Status != checkWarn || !strings.Contains(c.Detail, "migrations") || !strings.Contains(c.Fix, "extra_sensitive_paths") {
+		t.Fatalf("config = %+v", c)
+	}
+	if err := os.WriteFile(cfg, []byte("version: 1\npolicy:\n  extra_sensitive_paths: [Dockerfile]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks = checksByName(t, runGH(t, gh, args...).stdout)
+	if c := checks["config"]; c.Status != checkOK {
+		t.Fatalf("sumar rutas no es un problema: %+v", c)
+	}
+}
+
 func TestDoctorWarnsAboutRepeatedDefaults(t *testing.T) {
 	args := doctorEnv(t)
 	cfg := args[2]

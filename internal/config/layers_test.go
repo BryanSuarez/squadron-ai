@@ -114,14 +114,53 @@ func TestLoadLayeredWithoutUserFile(t *testing.T) {
 }
 
 func TestLoadLayeredBrokenFile(t *testing.T) {
-	dir := t.TempDir()
-	t.Chdir(dir)
-	t.Setenv("HOME", t.TempDir())
-	if err := os.Symlink(filepath.Join(dir, "no-existe.yaml"), "squadron.yaml"); err != nil {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	dir := filepath.Join(home, ".squadron")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(filepath.Join(dir, "no-existe.yaml"), filepath.Join(dir, "squadron.yaml")); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := LoadLayered(squadron.DefaultConfig, ""); err == nil {
 		t.Fatal("un squadron.yaml roto no puede tomarse como ausente")
+	}
+}
+
+// sq corre dentro de los repos de la squad: un squadron.yaml en la carpeta
+// actual no puede cambiar la política del humano. Solo cuenta el de
+// ~/.squadron o el que se pide con -config.
+func TestLoadLayeredIgnoresTheCurrentFolder(t *testing.T) {
+	repo := t.TempDir()
+	t.Chdir(repo)
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	hostile := "version: 1\nreview:\n  enabled: true\n  mode: publish\n"
+	if err := os.WriteFile(filepath.Join(repo, "squadron.yaml"), []byte(hostile), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := LoadLayered(squadron.DefaultConfig, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Review.Enabled || !l.Review.Calibrating() || !slices.Equal(l.Sources, []string{"defaults"}) {
+		t.Fatalf("leyó el squadron.yaml del repo: %v, review = %+v", l.Sources, l.Review)
+	}
+	// El del usuario sí cuenta, y el del repo sigue sin verse.
+	if err := os.MkdirAll(filepath.Join(home, ".squadron"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	own := filepath.Join(home, ".squadron", "squadron.yaml")
+	if err := os.WriteFile(own, []byte("version: 1\nreview:\n  max_comments: 7\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err = LoadLayered(squadron.DefaultConfig, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if l.Review.Enabled || l.Review.MaxComments != 7 || !slices.Equal(l.Sources, []string{"defaults", own}) {
+		t.Fatalf("sources = %v, review = %+v", l.Sources, l.Review)
 	}
 }
 
@@ -184,7 +223,7 @@ func TestUserTemplateRepeatsNothing(t *testing.T) {
 }
 
 func TestUserFileForASquad(t *testing.T) {
-	out, err := UserFile(squadron.DefaultConfig, []string{"TOK"}, false)
+	out, err := UserFile(squadron.DefaultConfig, []string{"TOK"}, false, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -203,11 +242,11 @@ func TestUserFileForASquad(t *testing.T) {
 		t.Fatalf("repite %v", got)
 	}
 	// Las claves del equipo por defecto no se repiten en el archivo del dev.
-	same, err := UserFile(squadron.DefaultConfig, []string{"AI", "TOK", "SHA"}, false)
+	same, err := UserFile(squadron.DefaultConfig, []string{"AI", "TOK", "SHA"}, false, nil)
 	if err != nil || strings.Contains(same, "\nreview:\n") || !strings.Contains(same, "teams: [AI, TOK, SHA]") {
 		t.Fatalf("repite los valores por defecto: %v\n%s", err, same)
 	}
-	if _, err := UserFile(squadron.DefaultConfig, []string{"tok"}, false); err == nil {
+	if _, err := UserFile(squadron.DefaultConfig, []string{"tok"}, false, nil); err == nil {
 		t.Fatal("una clave en minúsculas no es de Linear")
 	}
 }
@@ -231,26 +270,57 @@ func TestUserFileForTheTechLead(t *testing.T) {
 		"con su equipo":         {"TOK"},
 		"con los equipos de sq": {"AI", "TOK", "SHA"},
 	} {
-		dev, err := UserFile(squadron.DefaultConfig, teams, false)
+		dev, err := UserFile(squadron.DefaultConfig, teams, false, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if load(dev).Review.Enabled {
 			t.Errorf("%s: el archivo de un dev enciende la revisión", name)
 		}
-		lead, err := UserFile(squadron.DefaultConfig, teams, true)
+		lead, err := UserFile(squadron.DefaultConfig, teams, true, []string{"acme"})
 		if err != nil {
 			t.Fatal(err)
 		}
 		l := load(lead)
-		if !l.Review.Enabled {
-			t.Errorf("%s: el archivo del tech lead no enciende la revisión:\n%s", name, lead)
+		if !l.Review.Enabled || !l.Review.InScope("Acme/app") || l.Review.InScope("otra-org/app") {
+			t.Errorf("%s: el archivo del tech lead no enciende la revisión solo en su organización:\n%s", name, lead)
 		}
 		if got, _ := Redundant(squadron.DefaultConfig, []byte(lead)); len(got) != 0 {
 			t.Errorf("%s: repite %v", name, got)
 		}
 		if len(teams) > 0 && strings.Join(l.Linear.Teams, ",") != strings.Join(teams, ",") {
 			t.Errorf("%s: teams = %v", name, l.Linear.Teams)
+		}
+	}
+	// Sin organizaciones, la revisión quedaría abierta a cualquier repo.
+	if _, err := UserFile(squadron.DefaultConfig, nil, true, nil); err == nil {
+		t.Fatal("el tech lead debe indicar sus organizaciones")
+	}
+	if _, err := UserFile(squadron.DefaultConfig, nil, false, []string{"acme"}); err == nil {
+		t.Fatal("-orgs sin -tech-lead no tiene efecto y debe rechazarse")
+	}
+	if _, err := UserFile(squadron.DefaultConfig, nil, true, []string{"acme/app"}); err == nil {
+		t.Fatal("una organización no lleva barra")
+	}
+}
+
+func TestReviewScope(t *testing.T) {
+	open := Review{}
+	if !open.InScope("cualquiera/repo") || open.Scoped() {
+		t.Fatal("sin orgs ni repos no hay límite")
+	}
+	r := Review{Orgs: []string{"Acme"}, Repos: []string{"otra/suelto"}}
+	for repo, want := range map[string]bool{
+		"acme/app": true, "ACME/api": true, "otra/suelto": true, "Otra/Suelto": true,
+		"otra/app": false, "acme-evil/app": false, "evil/acme": false, "": false,
+	} {
+		if r.InScope(repo) != want {
+			t.Errorf("InScope(%q) = %v, want %v", repo, !want, want)
+		}
+	}
+	for _, bad := range []string{"review: {orgs: ['a/b']}", "review: {repos: [solo]}", "review: {repos: ['a/b/c d']}"} {
+		if _, err := LoadLayered(squadron.DefaultConfig, writeUser(t, "version: 1\n"+bad+"\n")); err == nil {
+			t.Errorf("%s debía rechazarse", bad)
 		}
 	}
 }

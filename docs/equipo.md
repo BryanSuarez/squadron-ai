@@ -43,10 +43,15 @@ sq doctor             # → "ok": true
 ```
 
 Si eres el tech lead de la squad, crea tu archivo con
-`sq config init -teams AI -tech-lead`: enciende la revisión de PRs, que en
-la máquina de cada dev viene apagada (sección 2).
+`sq config init -teams AI -tech-lead -orgs tu-org`: enciende la revisión de
+PRs, que en la máquina de cada dev viene apagada (sección 2), y la limita a
+los repos de tu organización de GitHub.
 
 Reinicia Claude Code, Codex y T3 Code para que vean las skills nuevas.
+
+`sq` lee tu configuración solo de `~/.squadron/squadron.yaml` (u otro archivo
+si lo pides con `-config`). Un `squadron.yaml` dentro de un repo no cuenta:
+así ningún repo cambia tus reglas.
 
 Tu `squadron.yaml` guarda solo lo que cambias. Lo demás (roles, modelos,
 política, los prefijos de Linear del equipo y el modo calibración) viene
@@ -65,7 +70,8 @@ primero; si no, usa tu cuenta personal. No hace falta configurarlo.
 | Qué | Dónde |
 |---|---|
 | Claves de equipo de Linear (`TOK-123`) | `sq config init -teams TOK` (o `review.issue_keys` y `linear.teams`) |
-| Quién revisa los PRs | Solo el tech lead: `sq config init -teams TOK -tech-lead` (o `review.enabled: true` en su archivo) |
+| Quién revisa los PRs y dónde | Solo el tech lead, en sus organizaciones: `sq config init -teams TOK -tech-lead -orgs tu-org` (o `review.enabled`, `review.orgs` y `review.repos` en su archivo) |
+| Rutas sensibles de tu stack | `policy.extra_sensitive_paths`: se suman a las de fábrica. `policy.sensitive_paths` reemplaza la lista entera |
 | Dónde está conectado Linear | `provider_tools` (por defecto, en tu Codex personal) |
 | Instancias a preferir (hub propio) | `prefer_providers` |
 | Instrucciones de un rol | `~/.squadron/roles/<rol>.md`, sin recompilar |
@@ -152,7 +158,10 @@ tarea, te confirma qué entendió y delega a especialistas según el tipo:
 | `config` | permisos, infra | Igual que code, siempre con revisión de seguridad |
 
 Tú decides en las compuertas: entendimiento, plan, entrega y despliegue. `sq`
-bloquea cualquier paso que se las salte. Un spike no puede terminar en código.
+no entrega un encargo que se las salte: nadie trabaja sin el entendimiento
+aprobado, nadie escribe código sin el plan y `release-manager` no despliega
+sin tu aprobación. La entrega la exige `sq task move` al pasar la tarea a
+`pr_open` o `done`. Un spike no puede terminar en código.
 
 Cada tarea tiene un tope de gasto (2 M de tokens por defecto). Si la squad lo
 pasa, se detiene y te pregunta si sigue: cada vez que lo apruebas, suma otro

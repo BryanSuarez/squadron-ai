@@ -43,9 +43,10 @@ func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byt
 	return out, nil
 }
 
-// Client habla con GitHub. writeEnv se usa solo al publicar revisiones: así
-// los comentarios pueden salir de una cuenta de servicio mientras la
-// aprobación y el merge salen de la cuenta del humano.
+// Client habla con GitHub. writeEnv se usa en todo lo que escribe: publicar
+// revisiones, aprobar y mergear. Con el token de una cuenta de servicio, todo
+// eso sale a nombre de ella; vacío, sale con la cuenta de gh del humano. Las
+// lecturas siempre van con la cuenta del humano.
 type Client struct {
 	run      Runner
 	writeEnv []string
@@ -137,9 +138,12 @@ func (c Checks) State() string {
 
 const searchFields = "number,repository,title"
 
-// ReviewRequested devuelve los PRs abiertos que piden revisión al usuario de gh.
+// ReviewRequested devuelve los PRs abiertos que piden revisión directamente
+// al usuario de gh. user-review-requested deja fuera los pedidos a un equipo
+// del que es miembro: si no, cada tech lead de ese equipo revisaría el mismo
+// PR. Es el mismo criterio del webhook (requested_reviewer.login).
 func (c *Client) ReviewRequested(ctx context.Context) ([]Summary, error) {
-	out, err := c.run(ctx, nil, nil, "search", "prs", "--review-requested=@me", "--state=open",
+	out, err := c.run(ctx, nil, nil, "search", "prs", "user-review-requested:@me", "--state=open",
 		"--json", searchFields, "--limit", "100")
 	if err != nil {
 		return nil, err
@@ -347,7 +351,8 @@ func (c *Client) PostReview(ctx context.Context, repo string, number int, r Revi
 	return ErrInlineRejected
 }
 
-// Approve aprueba el commit revisado con la cuenta del humano. La aprobación
+// Approve aprueba el commit revisado con la misma cuenta que publica las
+// revisiones: nunca con la del humano si hay cuenta de servicio. La aprobación
 // queda atada a headSHA: si el autor empuja otro commit, GitHub la muestra
 // sobre el anterior.
 func (c *Client) Approve(ctx context.Context, repo string, number int, headSHA, body string) error {
@@ -355,14 +360,15 @@ func (c *Client) Approve(ctx context.Context, repo string, number int, headSHA, 
 	if err != nil {
 		return err
 	}
-	_, err = c.run(ctx, payload, nil, "api", "--method", "POST",
+	_, err = c.run(ctx, payload, c.writeEnv, "api", "--method", "POST",
 		fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number), "--input", "-")
 	return err
 }
 
-// Merge hace squash and merge solo si la rama sigue en el commit revisado.
+// Merge hace squash and merge solo si la rama sigue en el commit revisado,
+// con la misma cuenta que aprueba.
 func (c *Client) Merge(ctx context.Context, repo string, number int, headSHA, subject string) error {
-	_, err := c.run(ctx, nil, nil, "pr", "merge", strconv.Itoa(number), "-R", repo, "--squash",
+	_, err := c.run(ctx, nil, c.writeEnv, "pr", "merge", strconv.Itoa(number), "-R", repo, "--squash",
 		"--match-head-commit", headSHA, "--subject", subject, "--body", "")
 	return err
 }

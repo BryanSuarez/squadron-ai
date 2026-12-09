@@ -127,8 +127,10 @@ sq linear issue | mine | sweep                 Linear directo con tu API key (so
 
 Cualquier dev usa `sq` para sus tareas y sus PRs; la revisión la detona solo
 el tech lead de la squad, cuando le piden revisión. Por eso viene apagada y
-la enciende él en su `squadron.yaml` (`review.enabled: true`, o
-`sq config init -tech-lead`): en la máquina de un dev `sq pr` no revisa nada.
+la enciende él en su `squadron.yaml` (`review.enabled: true` y
+`review.orgs`, o `sq config init -tech-lead -orgs tu-org`): en la máquina de
+un dev `sq pr` no revisa nada, y la del tech lead solo lee los PRs de sus
+organizaciones.
 
 `sq pr sync` arma la cola de PRs que piden tu revisión y dice qué sigue con
 cada uno. Dos revisores de proveedores distintos dan su veredicto

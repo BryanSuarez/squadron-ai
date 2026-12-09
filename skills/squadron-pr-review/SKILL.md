@@ -26,6 +26,8 @@ La revisión la detona solo el tech lead de la squad, cuando le piden revisión.
 | `ask_human` | Lleva el caso al humano con `why` (paso 5) |
 | `wait_ci`, `wait_author` | Nada: no gastes tokens. Reporta el motivo en el resumen |
 
+Si la salida trae `outOfScope`, son PRs de repos fuera de las organizaciones del tech lead: no los revises ni los abras; nómbralos en el resumen. Si trae `warning`, repíteselo al humano tal cual.
+
 Los PRs con el mismo `group` son una misma feature repartida en varios repos: revísalos juntos y dale a cada revisor el contexto de los otros.
 
 ## 2. Revisión cruzada

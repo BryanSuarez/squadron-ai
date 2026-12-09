@@ -93,11 +93,15 @@ func ForType(c *config.Config, kind task.Kind, taskType string) []Gate {
 		return required
 	}
 	codes := slices.ContainsFunc(tt.Roles, func(r string) bool { return writesCode(c.Roles[r].Kind) })
-	deploys := slices.Contains(tt.Roles, "release-manager")
+	deploys := slices.Contains(tt.Roles, deployRole)
 	return slices.DeleteFunc(required, func(g Gate) bool {
 		return (g == Plan && !codes) || (g == Deploy && !deploys)
 	})
 }
+
+// deployRole es el único rol que despliega: sin él en el tipo de tarea no hay
+// compuerta deploy, y él no trabaja hasta que el humano la aprueba.
+const deployRole = "release-manager"
 
 // writesCode indica si un tipo de rol modifica el repositorio.
 func writesCode(kind string) bool { return kind == "implementation" || kind == "test" }
@@ -123,6 +127,9 @@ func CheckDelegation(c *config.Config, kind task.Kind, taskType, roleName string
 	}
 	if writesCode(role.Kind) && slices.Contains(required, Plan) && !st.Approved(Plan) {
 		return fmt.Errorf("el rol %q escribe código y el humano no ha aprobado el plan", roleName)
+	}
+	if roleName == deployRole && slices.Contains(required, Deploy) && !st.Approved(Deploy) {
+		return fmt.Errorf("el rol %q despliega y el humano no ha aprobado el despliegue: propónlo con sq gate propose -gate deploy", roleName)
 	}
 	return nil
 }

@@ -439,11 +439,14 @@ func TestConfigInitForASquad(t *testing.T) {
 		t.Fatalf("el archivo de un dev enciende la revisión:\n%s", data)
 	}
 	lead := filepath.Join(t.TempDir(), "squadron.yaml")
-	if r := run(t, "", "config", "init", "-path", lead, "-teams", "TOK", "-tech-lead"); r.code != 0 {
+	if r := run(t, "", "config", "init", "-path", lead, "-teams", "TOK", "-tech-lead"); r.code != 2 || !strings.Contains(r.stderr, "-orgs") {
+		t.Fatalf("el tech lead sin organizaciones: code %d: %s", r.code, r.stderr)
+	}
+	if r := run(t, "", "config", "init", "-path", lead, "-teams", "TOK", "-tech-lead", "-orgs", "acme"); r.code != 0 {
 		t.Fatalf("code %d: %s", r.code, r.stderr)
 	}
 	data, err = os.ReadFile(lead)
-	if err != nil || !strings.Contains(string(data), "\n  enabled: true") {
+	if err != nil || !strings.Contains(string(data), "\n  enabled: true") || !strings.Contains(string(data), "orgs: [acme]") {
 		t.Fatalf("archivo del tech lead: %v\n%s", err, data)
 	}
 	if r := run(t, "", "config", "validate", "-config", lead); r.code != 0 {

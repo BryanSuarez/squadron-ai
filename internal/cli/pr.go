@@ -241,8 +241,14 @@ func (a app) prSync(ctx context.Context, args []string) error {
 		Note  string `json:"note"`
 	}
 	// Listas vacías como [] y no null: los agentes leen el JSON tal cual.
-	queue, closed, failures := []queueItem{}, []closedPR{}, []failure{}
+	queue, closed, failures, outOfScope := []queueItem{}, []closedPR{}, []failure{}, []string{}
 	for _, ref := range refs {
+		// Fuera de review.orgs y review.repos no se lee ni el PR: su título y
+		// su diff los escribe alguien que la squad no conoce.
+		if repo, _, _ := strings.Cut(ref, "#"); !c.Review.InScope(repo) {
+			outOfScope = append(outOfScope, ref)
+			continue
+		}
 		item, gone, err := a.syncOne(ctx, c, s, gh, ref)
 		switch {
 		case err != nil:
@@ -270,14 +276,22 @@ func (a app) prSync(ctx context.Context, args []string) error {
 		}
 		return x.CreatedAt.Compare(y.CreatedAt)
 	})
-	return a.print(map[string]any{
-		"mode":     reviewMode(c),
-		"identity": identity,
-		"queue":    queue,
-		"closed":   closed,
-		"errors":   failures,
-	})
+	out := map[string]any{
+		"mode":       reviewMode(c),
+		"identity":   identity,
+		"queue":      queue,
+		"closed":     closed,
+		"errors":     failures,
+		"outOfScope": outOfScope,
+	}
+	if !c.Review.Scoped() {
+		out["warning"] = unscopedReview
+	}
+	return a.print(out)
 }
+
+// unscopedReview avisa que la revisión no tiene límite de organizaciones.
+const unscopedReview = "la revisión no está limitada a tus organizaciones: cualquier PR que te pida revisión entra a la cola; pon review.orgs o review.repos en tu squadron.yaml"
 
 // syncOne sincroniza un PR. Si ya no está abierto, cierra la tarea y la
 // devuelve en gone: como done si fue un merge de la squad, como closed si

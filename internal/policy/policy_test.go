@@ -100,6 +100,17 @@ func TestEvaluate(t *testing.T) {
 	}
 }
 
+// Las rutas propias de la squad se suman a las de fábrica en vez de
+// reemplazarlas.
+func TestExtraSensitivePathsAddToTheDefaults(t *testing.T) {
+	p := Policy{SensitivePaths: []string{"**/migrations/**"}, ExtraSensitivePaths: []string{"Dockerfile"}, MaxChangedLines: 800}
+	got := p.Evaluate(Change{Action: ActionMerge, Files: []string{"db/migrations/001.sql", "Dockerfile", "src/a.ts"}, ChangedLines: 10, LinkedIssue: "AI-1"}).Reasons
+	want := "toca rutas sensibles: db/migrations/001.sql, Dockerfile"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("got %v, want [%s]", got, want)
+	}
+}
+
 func TestValidate(t *testing.T) {
 	if err := (Policy{PlanApprovalSizes: []string{"L", "huge"}, MaxChangedLines: -1}).Validate(); err == nil {
 		t.Fatal("se esperaba error por tamaño inválido y límite negativo")

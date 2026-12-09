@@ -33,9 +33,9 @@ Uso:
   sq version
   sq doctor                                  revisa la instalación y dice cómo arreglarla
   sq update [-check]                         instala la última versión publicada
-  sq config init [-teams TOK,SHA] [-tech-lead]
+  sq config init [-teams TOK,SHA] [-tech-lead -orgs ORG]
                                              crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
-                                             -tech-lead enciende la revisión de PRs
+                                             -tech-lead enciende la revisión de PRs en esas organizaciones
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
@@ -275,10 +275,11 @@ func (a app) configInit(args []string) error {
 	dest := fs.String("path", "", "dónde crear squadron.yaml; vacío = ~/.squadron/squadron.yaml")
 	teams := fs.String("teams", "", "claves de equipo de Linear de tu squad, separadas por coma (TOK,SHA)")
 	techLead := fs.Bool("tech-lead", false, "eres el tech lead de la squad: enciende la revisión de los PRs en los que te piden revisión")
+	orgs := fs.String("orgs", "", "con -tech-lead: organizaciones de GitHub cuyos PRs revisa la squad, separadas por coma")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead)
+	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead, splitList(*orgs))
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}

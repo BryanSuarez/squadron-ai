@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -16,7 +17,8 @@ type fakeGH struct {
 	state, sha, checks string
 	queue              bool // la merge queue deja el PR abierto tras gh pr merge
 	calls              []string
-	posted             []string // cuerpo JSON de cada revisión publicada
+	envs               [][]string // entorno de cada llamada, en el mismo orden que calls
+	posted             []string   // cuerpo JSON de cada revisión publicada
 	approvals          []string
 }
 
@@ -24,9 +26,10 @@ func newFakeGH() *fakeGH {
 	return &fakeGH{state: "OPEN", sha: "sha1", checks: `{"name":"test","status":"COMPLETED","conclusion":"SUCCESS"}`}
 }
 
-func (f *fakeGH) run(_ context.Context, stdin []byte, _ []string, args ...string) ([]byte, error) {
+func (f *fakeGH) run(_ context.Context, stdin []byte, env []string, args ...string) ([]byte, error) {
 	joined := strings.Join(args, " ")
 	f.calls = append(f.calls, joined)
+	f.envs = append(f.envs, env)
 	switch {
 	case strings.HasPrefix(joined, "search prs"):
 		return []byte(`[{"number":42,"title":"feat(hunting): ranking (AI-640)","repository":{"nameWithOwner":"acme/app"}}]`), nil
@@ -487,6 +490,21 @@ review:
 	if merge["merged"] != true || merge["approvedByHuman"] != false || merge["identity"] != "bot" {
 		t.Fatalf("con bot = %v", merge)
 	}
+	// Lo que dice identity es lo que pasó en GitHub: la aprobación y el merge
+	// salieron con el token de la cuenta de servicio, no con la del humano.
+	wrote := 0
+	for i, call := range e.gh.calls {
+		if !strings.HasPrefix(call, "api --method POST") && !strings.HasPrefix(call, "pr merge") {
+			continue
+		}
+		wrote++
+		if !slices.Contains(e.gh.envs[i], "GH_TOKEN=token-de-prueba") {
+			t.Fatalf("%q salió con la cuenta del humano (env %v)", call, e.gh.envs[i])
+		}
+	}
+	if wrote != 2 || len(e.gh.approvals) != 1 {
+		t.Fatalf("se esperaban una aprobación y un merge: %d escrituras, %d aprobaciones", wrote, len(e.gh.approvals))
+	}
 }
 
 // Un revisor que nunca dio veredicto no traba la ronda: si con su encargo
@@ -539,5 +557,42 @@ func TestPRReviewOnlyRunsForTheTechLead(t *testing.T) {
 	e.cfg = techLeadConfig(t)
 	if out := e.ok("", "pr", "sync"); len(out["queue"].([]any)) != 1 {
 		t.Fatalf("cola del tech lead: %v", out)
+	}
+}
+
+// La squad solo lee los PRs de las organizaciones o repos del tech lead: uno
+// de fuera no entra a la cola ni se consulta en GitHub, aunque pida revisión.
+func TestPRSyncStaysInScope(t *testing.T) {
+	dir := t.TempDir()
+	write := func(review string) string {
+		path := filepath.Join(t.TempDir(), "squadron.yaml")
+		if err := os.WriteFile(path, []byte("version: 1\nreview:\n  enabled: true\n"+review), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return path
+	}
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(dir, "sq.db"), cfg: write("  orgs: [otra-org]\n")}
+	out := e.ok("", "pr", "sync")
+	if len(out["queue"].([]any)) != 0 || fmt.Sprint(out["outOfScope"]) != "[acme/app#42]" || out["warning"] != nil {
+		t.Fatalf("fuera de alcance = %v", out)
+	}
+	if e.gh.called("pr view") {
+		t.Fatalf("leyó un PR fuera de alcance: %v", e.gh.calls)
+	}
+	if tasks := e.ok("", "pr", "metrics"); tasks["prs"] != float64(0) {
+		t.Fatalf("creó una tarea para un PR fuera de alcance: %v", tasks)
+	}
+
+	for _, scope := range []string{"  orgs: [ACME]\n", "  repos: [acme/app]\n"} {
+		e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db"), cfg: write(scope)}
+		if out := e.ok("", "pr", "sync"); len(out["queue"].([]any)) != 1 || len(out["outOfScope"].([]any)) != 0 {
+			t.Fatalf("%s: %v", scope, out)
+		}
+	}
+
+	// Sin límite funciona como antes, pero lo avisa en cada sync.
+	e = prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	if out := e.ok("", "pr", "sync"); len(out["queue"].([]any)) != 1 || !strings.Contains(fmt.Sprint(out["warning"]), "review.orgs") {
+		t.Fatalf("sin límite = %v", out)
 	}
 }

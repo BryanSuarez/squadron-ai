@@ -124,11 +124,12 @@ func TestPostReviewFallsBackWithoutInlineComments(t *testing.T) {
 	if !slices.Contains(f.calls[0].env, "GH_TOKEN=bot") {
 		t.Fatalf("env = %v", f.calls[0].env)
 	}
-	// …y la aprobación con la del humano, atada al commit revisado.
+	// …y la aprobación y el merge también, atados al commit revisado: con
+	// cuenta de servicio nada sale a nombre del humano.
 	if err := c.Approve(context.Background(), "acme/app", 7, "abc", "ok"); err != nil {
 		t.Fatal(err)
 	}
-	if env := f.calls[2].env; len(env) != 0 {
+	if env := f.calls[2].env; !slices.Contains(env, "GH_TOKEN=bot") {
 		t.Fatalf("approve con env %v", env)
 	}
 	if !strings.Contains(f.calls[2].stdin, `"commit_id":"abc"`) || !strings.Contains(f.calls[2].stdin, `"event":"APPROVE"`) {

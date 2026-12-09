@@ -26,6 +26,9 @@ dev: preparar-pr ─► PR listo, con la tarea de Linear, pide revisión al tech
 | Regla | Dónde |
 |---|---|
 | Solo revisa la instalación del tech lead (`review.enabled: true`). En la de un dev, `sq pr sync`, `show`, `verdict`, `post` y `merge` se niegan sin consultar GitHub, aunque le pidan revisión | `loadReviewConfig` |
+| Solo entran a la cola los PRs de `review.orgs` y `review.repos`, y solo si te piden revisión a ti, no a un equipo. Los demás salen en `outOfScope` sin leerse | `prSync`, `github.ReviewRequested` |
+| La configuración sale de `~/.squadron/squadron.yaml` o de `-config`: un `squadron.yaml` en un repo no cambia las reglas | `config.Find` |
+| Con cuenta de servicio, las revisiones, la aprobación y el merge salen con ella; sin ella, el merge siempre pide tu autorización | `github.Client`, `prMerge` |
 | Nada se publica, aprueba ni mergea sin pasar por `sq pr post` o `sq pr merge` | skill + rol |
 | Un veredicto solo cuenta contra un **encargo** que sq creó al delegar: proveedor, modelo y commit salen del encargo; un resultado sobre un commit viejo se rechaza | `prVerdict` |
 | Hacen falta veredictos de **dos familias de proveedor distintas** sobre el **mismo commit**: tu Codex personal y el del hub cuentan como una sola | `review.RoundFor` |
@@ -117,9 +120,11 @@ Cuando el autor corrige y pulsa **Re-request review**, GitHub vuelve a enviar
 
 Requiere T3 Connect activado en T3 Code: sin él, T3 no entrega URL de webhook.
 
-Antes, enciende la revisión en tu instalación: `review.enabled: true` en tu
-`~/.squadron/squadron.yaml` (o créalo con `sq config init -tech-lead`).
-`sq doctor` debe mostrar `review` encendida.
+Antes, enciende la revisión en tu instalación y limítala a tu organización:
+`review.enabled: true` y `review.orgs: [tu-org]` en tu
+`~/.squadron/squadron.yaml` (o créalo con
+`sq config init -tech-lead -orgs tu-org`). `sq doctor` debe mostrar `review`
+encendida y sin avisos.
 
 1. Genera el secreto con permisos privados:
 
@@ -186,8 +191,8 @@ apruebas cuando lo abras.
   el PR: es informativa, no aprueba ni pide cambios, y solo tiene permiso para
   `gh pr comment`.
 
-- La búsqueda usa `review-requested:@me`: los PRs llegan cuando el dev te pide
-  revisión. Los que la squad ya conoce se siguen sincronizando aunque GitHub te
+- La búsqueda usa `user-review-requested:@me`: los PRs llegan cuando el dev te
+  pide revisión a ti; un pedido a un equipo del que eres parte no cuenta. Los que la squad ya conoce se siguen sincronizando aunque GitHub te
   saque de los revisores pedidos.
 - `sq` no distingue quién corre `sq gate approve`: la regla de citar al humano
   la cumple la skill.

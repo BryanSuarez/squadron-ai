@@ -11,6 +11,7 @@ import (
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -130,6 +131,22 @@ func configCheck(path string) Check {
 	if err != nil {
 		return c // LoadLayered acaba de leerlo: si ahora falla, lo dirá el próximo comando
 	}
+	// Una lista propia reemplaza a la de fábrica: quien escribe
+	// sensitive_paths para agregar una ruta deja de proteger las demás.
+	if base, err := config.Parse(squadron.DefaultConfig); err == nil {
+		var dropped []string
+		for _, p := range base.Policy.SensitivePaths {
+			if !slices.Contains(l.Policy.SensitivePaths, p) {
+				dropped = append(dropped, p)
+			}
+		}
+		if len(dropped) > 0 {
+			c.Status = checkWarn
+			c.Detail += "; tu policy.sensitive_paths quita rutas sensibles de fábrica: " + shortList(dropped, 6)
+			c.Fix = "en " + user + " pasa tus rutas a policy.extra_sensitive_paths (se suman) y borra policy.sensitive_paths, salvo que quieras dejar de proteger esas"
+			return c
+		}
+	}
 	repeated, err := config.Redundant(squadron.DefaultConfig, data)
 	if err != nil || len(repeated) == 0 {
 		return c
@@ -151,8 +168,13 @@ func reviewCheck(cfgPath string) Check {
 		c.Status, c.Detail = checkWarn, "sin configuración válida no se puede revisar"
 	case !cfg.Review.Enabled:
 		c.Detail = "apagada: esta instalación no revisa PRs; la revisión la detona el tech lead de la squad cuando le piden revisión (review.enabled: true solo en su squadron.yaml)"
+	case !cfg.Review.Scoped():
+		c.Status = checkWarn
+		c.Detail = "encendida en modo " + reviewMode(cfg) + ", sin límite de organizaciones: cualquier PR que te pida revisión, de cualquier repo, entra a la cola"
+		c.Fix = "pon review.orgs (o review.repos) en tu squadron.yaml con las organizaciones de tu equipo"
 	default:
-		c.Detail = "encendida en modo " + reviewMode(cfg) + ": revisa los PRs en los que te piden revisión"
+		scope := append(slices.Clone(cfg.Review.Orgs), cfg.Review.Repos...)
+		c.Detail = "encendida en modo " + reviewMode(cfg) + ": revisa los PRs que te piden revisar en " + shortList(scope, 6)
 	}
 	return c
 }
