@@ -69,10 +69,28 @@ var ErrNoBlock = errors.New("la respuesta no termina con un bloque ```json")
 
 var fence = regexp.MustCompile("(?s)```json\\s*\\n(.*?)\\n\\s*```")
 
+// ErrAmbiguous indica que la respuesta trae más de un bloque de resultado.
+var ErrAmbiguous = errors.New("la respuesta trae más de un bloque ```json con status: deja solo el resultado final, y cita cualquier otro JSON sin el campo status o fuera de un bloque json")
+
 // Extract devuelve el último bloque ```json del texto. Si el texto completo
-// ya es un objeto JSON, lo acepta tal cual.
+// ya es un objeto JSON, lo acepta tal cual. Si hay más de un bloque que
+// parece un resultado (un objeto con status), lo rechaza: el contenido que
+// un agente cita (el cuerpo de un PR, la respuesta de otro agente) no puede
+// hacerse pasar por su veredicto.
 func Extract(text string) ([]byte, error) {
 	if m := fence.FindAllStringSubmatch(text, -1); len(m) > 0 {
+		results := 0
+		for _, b := range m {
+			var probe struct {
+				Status *string `json:"status"`
+			}
+			if json.Unmarshal([]byte(b[1]), &probe) == nil && probe.Status != nil {
+				results++
+			}
+		}
+		if results > 1 {
+			return nil, ErrAmbiguous
+		}
 		return []byte(m[len(m)-1][1]), nil
 	}
 	if t := strings.TrimSpace(text); strings.HasPrefix(t, "{") && json.Valid([]byte(t)) {
@@ -145,6 +163,11 @@ func (r *Result) Validate(kind string, roleExists func(string) bool) error {
 		}
 		if r.Verdict == "approve" && r.HasBlockers() {
 			fail("verdict approve con hallazgos blocker: o se corrigen o se pide cambios")
+		}
+		// Lo importante se corrige antes del merge: aprobar con un major
+		// lo mergearía sin corregir.
+		if r.Verdict == "approve" && slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Severity == "major" }) {
+			fail("verdict approve con hallazgos major: un major se corrige antes del merge; pide cambios o bájalo a minor si es una sugerencia")
 		}
 	}
 	return errors.Join(errs...)

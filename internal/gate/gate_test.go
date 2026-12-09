@@ -59,6 +59,32 @@ func TestDelegationIsBlockedUntilItIsUnderstood(t *testing.T) {
 	}
 }
 
+// Quien despliega no recibe el encargo hasta que el humano aprueba el
+// despliegue: la compuerta no depende de que el tech lead mueva la tarea.
+func TestDeployerWaitsForTheDeployGate(t *testing.T) {
+	c := cfg(t, 0)
+	c.Roles[deployRole] = config.Role{Kind: "general"}
+	code := c.TaskTypes["code"]
+	code.Roles = append(code.Roles, deployRole)
+	c.TaskTypes["code"] = code
+	ready := Status{Understanding: "approved", Plan: "approved", Delivery: "approved"}
+	err := CheckDelegation(c, task.KindIssue, "code", deployRole, c.Roles[deployRole], ready)
+	if err == nil || !strings.Contains(err.Error(), "despliegue") {
+		t.Fatalf("sin deploy aprobado: err = %v", err)
+	}
+	ready[Deploy] = "approved"
+	if err := CheckDelegation(c, task.KindIssue, "code", deployRole, c.Roles[deployRole], ready); err != nil {
+		t.Fatalf("con deploy aprobado: %v", err)
+	}
+	// En el nivel 2 el despliegue no es compuerta fija: lo decide la política
+	// (sq policy check -action deploy) según el ambiente.
+	code.Autonomy = 2
+	c.TaskTypes["code"] = code
+	if err := CheckDelegation(c, task.KindIssue, "code", deployRole, c.Roles[deployRole], Status{Understanding: "approved"}); err != nil {
+		t.Fatalf("nivel 2: %v", err)
+	}
+}
+
 func TestAutonomousLevelStillAsksForUnderstanding(t *testing.T) {
 	c := cfg(t, 2)
 	if err := CheckDelegation(c, task.KindIssue, "code", "developer", c.Roles["developer"], Status{}); err == nil {

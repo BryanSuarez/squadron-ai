@@ -136,11 +136,19 @@ func TestDoctor(t *testing.T) {
 	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "apagada") {
 		t.Errorf("review de un dev = %+v", c)
 	}
+	// Encendida sin límite de organizaciones: avisa, porque cualquier PR entra.
 	if err := os.WriteFile(args[2], []byte("version: 1\nreview:\n  enabled: true\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	_, checks = checksByName(t, runGH(t, gh, args...).stdout)
-	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "encendida en modo calibration") {
+	if c := checks["review"]; c.Status != checkWarn || !strings.Contains(c.Fix, "review.orgs") {
+		t.Errorf("review sin límite = %+v", c)
+	}
+	if err := os.WriteFile(args[2], []byte("version: 1\nreview:\n  enabled: true\n  orgs: [acme]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks = checksByName(t, runGH(t, gh, args...).stdout)
+	if c := checks["review"]; c.Status != checkOK || !strings.Contains(c.Detail, "encendida en modo calibration") || !strings.Contains(c.Detail, "acme") {
 		t.Errorf("review del tech lead = %+v", c)
 	}
 
@@ -291,7 +299,7 @@ func TestUpdateRejectsBrokenLink(t *testing.T) {
 func TestDoctorDB(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "nueva", "sq.db")
-	if c := dbCheck(missing); c.Status != checkOK {
+	if c := dbCheck(context.Background(), missing); c.Status != checkOK {
 		t.Fatalf("base ausente = %+v", c)
 	}
 	if _, err := os.Stat(filepath.Dir(missing)); !errors.Is(err, os.ErrNotExist) {
@@ -301,8 +309,24 @@ func TestDoctorDB(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "no-existe"), broken); err != nil {
 		t.Fatal(err)
 	}
-	if c := dbCheck(broken); c.Status != checkError {
+	if c := dbCheck(context.Background(), broken); c.Status != checkError {
 		t.Fatalf("un enlace roto a la base es un error, no una base nueva: %+v", c)
+	}
+	// Un archivo que no es una base de SQLite no pasa por bueno.
+	garbage := filepath.Join(dir, "basura.db")
+	if err := os.WriteFile(garbage, []byte("esto no es una base de datos de sqlite, solo texto de relleno"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := dbCheck(context.Background(), garbage); c.Status != checkError || c.Fix == "" {
+		t.Fatalf("un archivo dañado no es una base sana: %+v", c)
+	}
+	// Una base real y sana sí.
+	good := filepath.Join(dir, "buena.db")
+	if r := run(t, "", "task", "add", "-db", good, "-kind", "issue", "-ref", "AI-1", "-title", "t"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if c := dbCheck(context.Background(), good); c.Status != checkOK {
+		t.Fatalf("base sana = %+v", c)
 	}
 }
 
@@ -318,6 +342,34 @@ func TestUpdateToNewPath(t *testing.T) {
 
 // Un squadron.yaml que copia el ejemplo funciona, pero congela los valores de
 // esta versión: doctor lo avisa sin fallar.
+// Escribir policy.sensitive_paths para agregar una ruta reemplaza la lista de
+// fábrica: doctor avisa qué rutas quedaron sin proteger y cómo sumarlas.
+func TestDoctorWarnsAboutDroppedSensitivePaths(t *testing.T) {
+	args := doctorEnv(t)
+	cfg := args[2]
+	gh := func(_ context.Context, _ []byte, _ []string, a ...string) ([]byte, error) {
+		if strings.Join(a, " ") == "auth status" {
+			return nil, nil
+		}
+		return []byte("v0.4.0\n"), nil
+	}
+	if err := os.WriteFile(cfg, []byte("version: 1\npolicy:\n  sensitive_paths: [Dockerfile]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks := checksByName(t, runGH(t, gh, args...).stdout)
+	c := checks["config"]
+	if c.Status != checkWarn || !strings.Contains(c.Detail, "migrations") || !strings.Contains(c.Fix, "extra_sensitive_paths") {
+		t.Fatalf("config = %+v", c)
+	}
+	if err := os.WriteFile(cfg, []byte("version: 1\npolicy:\n  extra_sensitive_paths: [Dockerfile]\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	_, checks = checksByName(t, runGH(t, gh, args...).stdout)
+	if c := checks["config"]; c.Status != checkOK {
+		t.Fatalf("sumar rutas no es un problema: %+v", c)
+	}
+}
+
 func TestDoctorWarnsAboutRepeatedDefaults(t *testing.T) {
 	args := doctorEnv(t)
 	cfg := args[2]
@@ -335,5 +387,45 @@ func TestDoctorWarnsAboutRepeatedDefaults(t *testing.T) {
 	c := checks["config"]
 	if r.code != 0 || !ok || c.Status != checkWarn || !strings.Contains(c.Detail, "profiles") || !strings.Contains(c.Fix, cfg) {
 		t.Fatalf("code %d, config = %+v", r.code, c)
+	}
+}
+
+// Con el catálogo de T3 a la vista, doctor dice si la squad puede delegar:
+// dos familias y un modelo para cada rol.
+func TestDoctorCatalog(t *testing.T) {
+	check := func(catalog string) Check {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "catalog.json")
+		if err := os.WriteFile(path, []byte(catalog), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		return app{}.catalogCheck(exampleConfig, path)
+	}
+	model := func(id string) string {
+		return `{"id":"` + id + `","options":[{"id":"effort","values":["low","medium","high","xhigh","max"]},{"id":"reasoningEffort","values":["low","medium","high","xhigh","max"]}]}`
+	}
+	provider := func(id, driver string, models ...string) string {
+		return `{"providerInstanceId":"` + id + `","driverKind":"` + driver + `","canRunChildTask":true,"constraints":[],"models":[` + strings.Join(models, ",") + `]}`
+	}
+	claude := provider("claudeAgent", "claudeAgent", model("claude-opus-5-5"), model("claude-sonnet-5-5"), model("claude-haiku-5-5"))
+	codex := provider("codex", "codex", model("gpt-6.2-sol"), model("gpt-6.2-astra"))
+
+	if c := check(`{"providers":[` + claude + `]}`); c.Status != checkError || !strings.Contains(c.Detail, "dos familias") {
+		t.Fatalf("una sola familia no alcanza para la revisión cruzada: %+v", c)
+	}
+	// La cuenta personal y la del hub de un mismo proveedor son una familia.
+	if c := check(`{"providers":[` + claude + `,` + provider("claudeHub", "claudeAgent", model("claude-opus-5-5")) + `]}`); c.Status != checkError {
+		t.Fatalf("dos instancias de la misma familia no son dos familias: %+v", c)
+	}
+	if c := check(`{"providers":[` + claude + `,` + codex + `]}`); c.Status == checkError || !strings.Contains(c.Detail, "2 familias") {
+		t.Fatalf("con las dos familias no es un error: %+v", c)
+	}
+	if c := check(`no es json`); c.Status != checkError || c.Fix == "" {
+		t.Fatalf("un catálogo ilegible es un error con arreglo: %+v", c)
+	}
+	// Un rol sin modelo disponible se avisa con su motivo.
+	c := check(`{"providers":[` + provider("claudeAgent", "claudeAgent", model("claude-haiku-5-5")) + `,` + codex + `]}`)
+	if c.Status != checkWarn || !strings.Contains(c.Detail, "sin dónde correr") || !strings.Contains(c.Fix, "claudeAgent, codex") {
+		t.Fatalf("roles sin modelo = %+v", c)
 	}
 }

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
@@ -65,9 +66,14 @@ func (s *Store) OpenPRTasks(ctx context.Context) ([]Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	shadows, err := s.Shadows(ctx)
+	if err != nil {
+		return nil, err
+	}
 	var out []Task
 	for _, t := range tasks {
-		if t.Kind == task.KindPRReview {
+		// Una revisión en sombra es de un PR ya cerrado: no se sincroniza.
+		if t.Kind == task.KindPRReview && !slices.ContainsFunc(shadows, func(sh Shadow) bool { return sh.TaskID == t.ID }) {
 			out = append(out, t)
 		}
 	}
@@ -82,16 +88,16 @@ func (s *Store) AddVerdict(ctx context.Context, taskID int64, v review.Verdict) 
 	}
 	v.CreatedAt = time.UnixMilli(s.now().UnixMilli())
 	_, err = s.db.ExecContext(ctx,
-		`INSERT INTO reviews (task_id, round, head_sha, provider, family, model, verdict, summary, findings, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		taskID, v.Round, v.HeadSHA, v.Provider, v.Family, v.Model, v.Verdict, v.Summary, findings, v.CreatedAt.UnixMilli())
+		`INSERT INTO reviews (task_id, round, head_sha, provider, family, model, verdict, summary, findings, part, parts, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		taskID, v.Round, v.HeadSHA, v.Provider, v.Family, v.Model, v.Verdict, v.Summary, findings, v.Part, v.Parts, v.CreatedAt.UnixMilli())
 	return v, err
 }
 
 // Verdicts devuelve todos los veredictos de una tarea, en orden.
 func (s *Store) Verdicts(ctx context.Context, taskID int64) ([]review.Verdict, error) {
 	rows, err := s.db.QueryContext(ctx,
-		`SELECT round, head_sha, provider, family, model, verdict, summary, findings, created_at
+		`SELECT round, head_sha, provider, family, model, verdict, summary, findings, part, parts, created_at
 		 FROM reviews WHERE task_id = ? ORDER BY id`, taskID)
 	if err != nil {
 		return nil, err
@@ -102,7 +108,7 @@ func (s *Store) Verdicts(ctx context.Context, taskID int64) ([]review.Verdict, e
 		var v review.Verdict
 		var findings string
 		var at int64
-		if err := rows.Scan(&v.Round, &v.HeadSHA, &v.Provider, &v.Family, &v.Model, &v.Verdict, &v.Summary, &findings, &at); err != nil {
+		if err := rows.Scan(&v.Round, &v.HeadSHA, &v.Provider, &v.Family, &v.Model, &v.Verdict, &v.Summary, &findings, &v.Part, &v.Parts, &at); err != nil {
 			return nil, err
 		}
 		if err := json.Unmarshal([]byte(findings), &v.Findings); err != nil {
@@ -125,6 +131,14 @@ const (
 	// el PR mergeado antes de que termine sq pr merge, sabe que fue la squad.
 	ActionMergeRequested = "merge_requested"
 	ActionMerged         = "merged"
+	// ActionApproved: la aprobación de un commit ya está en GitHub. Un
+	// reintento de sq pr merge no la repite.
+	ActionApproved = "approved"
+	// ActionPostRequested se guarda antes de publicar y ActionPostFailed si
+	// GitHub rechazó la publicación. Un post_requested sin desenlace significa
+	// que no se sabe si la revisión llegó: no se publica otra a ciegas.
+	ActionPostRequested = "post_requested"
+	ActionPostFailed    = "post_failed"
 )
 
 type PRAction struct {
@@ -135,6 +149,21 @@ type PRAction struct {
 	HeadSHA   string    `json:"headSha,omitempty"`
 	Detail    string    `json:"detail,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// LastAction devuelve la acción más reciente de una tarea sobre un commit,
+// entre las indicadas.
+func (s *Store) LastAction(ctx context.Context, taskID int64, headSHA string, actions ...string) (PRAction, bool, error) {
+	all, err := s.PRActions(ctx, taskID)
+	if err != nil {
+		return PRAction{}, false, err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].HeadSHA == headSHA && slices.Contains(actions, all[i].Action) {
+			return all[i], true, nil
+		}
+	}
+	return PRAction{}, false, nil
 }
 
 func (s *Store) AddPRAction(ctx context.Context, a PRAction) error {
@@ -231,14 +260,17 @@ type Assignment struct {
 	HeadSHA   string    `json:"headSha"`
 	Used      bool      `json:"used"`
 	CreatedAt time.Time `json:"createdAt"`
+	// Part y Parts: qué parte del PR cubre el encargo. Cero = el PR entero.
+	Part  int `json:"part,omitempty"`
+	Parts int `json:"parts,omitempty"`
 }
 
 // AddAssignment registra un encargo de revisión al delegarlo.
 func (s *Store) AddAssignment(ctx context.Context, a Assignment) (Assignment, error) {
 	a.CreatedAt = time.UnixMilli(s.now().UnixMilli())
 	res, err := s.db.ExecContext(ctx,
-		`INSERT INTO review_assignments (task_id, provider, family, model, head_sha, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
-		a.TaskID, a.Provider, a.Family, a.Model, a.HeadSHA, a.CreatedAt.UnixMilli())
+		`INSERT INTO review_assignments (task_id, provider, family, model, head_sha, part, parts, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+		a.TaskID, a.Provider, a.Family, a.Model, a.HeadSHA, a.Part, a.Parts, a.CreatedAt.UnixMilli())
 	if err != nil {
 		return a, err
 	}
@@ -251,8 +283,8 @@ func (s *Store) Assignment(ctx context.Context, id int64) (Assignment, error) {
 	var a Assignment
 	var used, at int64
 	err := s.db.QueryRowContext(ctx,
-		`SELECT id, task_id, provider, family, model, head_sha, used_at, created_at FROM review_assignments WHERE id = ?`, id).
-		Scan(&a.ID, &a.TaskID, &a.Provider, &a.Family, &a.Model, &a.HeadSHA, &used, &at)
+		`SELECT id, task_id, provider, family, model, head_sha, part, parts, used_at, created_at FROM review_assignments WHERE id = ?`, id).
+		Scan(&a.ID, &a.TaskID, &a.Provider, &a.Family, &a.Model, &a.HeadSHA, &a.Part, &a.Parts, &used, &at)
 	if errors.Is(err, sql.ErrNoRows) {
 		return a, fmt.Errorf("encargo de revisión %d: %w", id, ErrNotFound)
 	}
@@ -262,6 +294,39 @@ func (s *Store) Assignment(ctx context.Context, id int64) (Assignment, error) {
 
 // UseAssignment marca el encargo como respondido. Solo una vez: un encargo
 // no puede aportar dos veredictos.
+// RecordVerdict marca el encargo como usado y guarda su veredicto en una sola
+// transacción: si el proceso muere en medio, el encargo no queda gastado sin
+// veredicto (habría que pagar otra revisión).
+func (s *Store) RecordVerdict(ctx context.Context, assignmentID int64, v review.Verdict) (review.Verdict, error) {
+	findings, err := json.Marshal(v.Findings)
+	if err != nil {
+		return v, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return v, err
+	}
+	defer tx.Rollback() // no hace nada si ya hubo Commit
+	now := s.now().UnixMilli()
+	var taskID int64
+	err = tx.QueryRowContext(ctx,
+		`UPDATE review_assignments SET used_at = ? WHERE id = ? AND used_at = 0 RETURNING task_id`, now, assignmentID).Scan(&taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, fmt.Errorf("el encargo de revisión %d ya tiene veredicto: delega uno nuevo", assignmentID)
+	}
+	if err != nil {
+		return v, err
+	}
+	v.CreatedAt = time.UnixMilli(now)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO reviews (task_id, round, head_sha, provider, family, model, verdict, summary, findings, part, parts, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		taskID, v.Round, v.HeadSHA, v.Provider, v.Family, v.Model, v.Verdict, v.Summary, findings, v.Part, v.Parts, now); err != nil {
+		return v, err
+	}
+	return v, tx.Commit()
+}
+
 func (s *Store) UseAssignment(ctx context.Context, id int64) (Assignment, error) {
 	a, err := s.Assignment(ctx, id)
 	if err != nil {
@@ -281,7 +346,10 @@ func (s *Store) UseAssignment(ctx context.Context, id int64) (Assignment, error)
 
 // PRTasksSince devuelve las revisiones de PR creadas desde since.
 func (s *Store) PRTasksSince(ctx context.Context, since time.Time) ([]Task, error) {
-	rows, err := s.db.QueryContext(ctx, taskSelect+` WHERE kind = ? AND created_at >= ? ORDER BY id`,
+	// Sin las revisiones en sombra: no son trabajo que la squad le quitó al
+	// humano y falsearían las métricas.
+	rows, err := s.db.QueryContext(ctx, taskSelect+` WHERE kind = ? AND created_at >= ?
+		AND id NOT IN (SELECT task_id FROM shadow_reviews) ORDER BY id`,
 		task.KindPRReview, since.UnixMilli())
 	if err != nil {
 		return nil, err
@@ -296,4 +364,44 @@ func (s *Store) PRTasksSince(ctx context.Context, since time.Time) ([]Task, erro
 		out = append(out, t)
 	}
 	return out, rows.Err()
+}
+
+// SavePlan guarda el reparto de un commit en partes. Si ya había uno para ese
+// commit lo reemplaza: quien llama decide si todavía se puede.
+func (s *Store) SavePlan(ctx context.Context, taskID int64, headSHA string, parts []review.Part) error {
+	data, err := json.Marshal(parts)
+	if err != nil {
+		return err
+	}
+	_, err = s.db.ExecContext(ctx,
+		`INSERT INTO review_plans (task_id, head_sha, parts, created_at) VALUES (?, ?, ?, ?)
+		 ON CONFLICT (task_id, head_sha) DO UPDATE SET parts = excluded.parts, created_at = excluded.created_at`,
+		taskID, headSHA, data, s.now().UnixMilli())
+	return err
+}
+
+// Plan devuelve el reparto guardado para un commit; nil si se revisa entero.
+func (s *Store) Plan(ctx context.Context, taskID int64, headSHA string) ([]review.Part, error) {
+	var data string
+	err := s.db.QueryRowContext(ctx,
+		`SELECT parts FROM review_plans WHERE task_id = ? AND head_sha = ?`, taskID, headSHA).Scan(&data)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var parts []review.Part
+	if err := json.Unmarshal([]byte(data), &parts); err != nil {
+		return nil, fmt.Errorf("reparto de la tarea %d: %w", taskID, err)
+	}
+	return parts, nil
+}
+
+// AssignmentsOn cuenta los encargos de revisión hechos sobre un commit.
+func (s *Store) AssignmentsOn(ctx context.Context, taskID int64, headSHA string) (int, error) {
+	var n int
+	err := s.db.QueryRowContext(ctx,
+		`SELECT count(*) FROM review_assignments WHERE task_id = ? AND head_sha = ?`, taskID, headSHA).Scan(&n)
+	return n, err
 }

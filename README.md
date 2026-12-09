@@ -106,29 +106,40 @@ El estado vive en `~/.squadron/squadron.db` (SQLite).
 ## Comandos
 
 ```
-sq doctor                                      revisa la instalación
+sq help [comando]                              ayuda general, de un grupo o de un comando (también -h)
+sq doctor [-catalog F]                         revisa la instalación; con el catálogo de T3, también los modelos
 sq update [-check]                             última versión publicada
-sq config init | validate
+sq config init | show | validate
 sq roles list                                  el escuadrón y sus instrucciones
 sq models resolve -role R [-avoid P]
 sq delegate -role R -catalog F [-task N] [-context F|-]
                                                encargo listo para delegate_task
 sq result check -role R < respuesta.md         valida la respuesta de un agente
 sq policy check -action plan|merge|deploy [...]
-sq task add | list | show | move
+sq task add | list | show | classify | move
 sq step add
+sq gate propose | approve | reject | status | pending
+                                               compuertas humanas y bandeja de lo que te espera
+sq trust                                       confianza y nivel de autonomía sugerido
+sq lessons add | list | retire                 lo que corregiste y la squad debe recordar
+sq usage scan | report                         tokens y minutos por tarea, rol y modelo
 sq skills install [-only NOMBRE]               skills para Claude y Codex
-sq pr sync | show | verdict | post | merge | metrics
+sq templates export [-dir D]                   plantilla de PR, workflow y script del barrido
+sq pr sync | show | parts | verdict | post | merge | metrics | shadow
                                                revisión de los PRs del equipo
 sq linear issue | mine | sweep                 Linear directo con tu API key (solo lectura)
+sq backup [-keep 14]                           copia consistente de la base
+sq clean [-older 720h]                         borra encargos y borradores viejos
 ```
 
 ### Revisión de los PRs del equipo
 
 Cualquier dev usa `sq` para sus tareas y sus PRs; la revisión la detona solo
 el tech lead de la squad, cuando le piden revisión. Por eso viene apagada y
-la enciende él en su `squadron.yaml` (`review.enabled: true`, o
-`sq config init -tech-lead`): en la máquina de un dev `sq pr` no revisa nada.
+la enciende él en su `squadron.yaml` (`review.enabled: true` y
+`review.orgs`, o `sq config init -tech-lead -orgs tu-org`): en la máquina de
+un dev `sq pr` no revisa nada, y la del tech lead solo lee los PRs de sus
+organizaciones.
 
 `sq pr sync` arma la cola de PRs que piden tu revisión y dice qué sigue con
 cada uno. Dos revisores de proveedores distintos dan su veredicto
@@ -173,7 +184,7 @@ roles:
 **Fase 1 — cimientos (hecho):** configuración, resolución de modelos,
 política, ciclo de vida de tareas y estado en SQLite.
 
-**Fase 2 — roles y contratos (hecho):** instrucciones de los 21 roles,
+**Fase 2 — roles y contratos (hecho):** instrucciones de los 22 roles,
 contratos de respuesta validados, encargos listos para `delegate_task`,
 herramientas por proveedor y skills (`squadron-tech-lead`,
 `squadron-pr-review`, `preparar-pr`).
@@ -232,9 +243,31 @@ autorización, `sq config init -teams` y base privada (permisos 600). La
 revisión de PRs solo corre en la instalación del tech lead
 (`review.enabled`).
 
+**Operación y aprendizaje (hecho):**
+
+- **Bandeja** (`sq gate pending`): todo lo que espera tu decisión, en un solo
+  lugar, con lo más viejo primero.
+- **PRs grandes por partes** (`sq pr parts`): reparte un PR que pasa el tope
+  en partes que un revisor puede leer enteras; cada parte la revisan dos
+  proveedores y el reparto lo apruebas tú.
+- **Modo sombra** (`sq pr shadow`): la squad revisa un PR ya cerrado sin
+  publicar nada y `sq` compara su veredicto con el tuyo. Sirve para medir
+  cuánto coincide contigo antes de darle más autonomía.
+- **Lecciones** (`sq lessons add`): una corrección tuya queda guardada con
+  tus palabras y viaja en cada encargo de ese rol.
+- **Costo completo**: el tope de gasto cuenta también el hilo que orquesta la
+  tarea, no solo a los especialistas.
+- **Respaldo** (`sq backup`) de la base, copia automática antes de cada
+  migración y `sq clean` para los encargos viejos.
+- **Diagnóstico** (`sq doctor -catalog`): dice, con el catálogo de tu T3 a la
+  vista, si hay dos familias de proveedor y un modelo para cada rol.
+- **Robustez**: varios `sq` a la vez sin perder datos, publicaciones que no
+  se repiten si GitHub responde a medias y errores de uso con una pista de
+  ayuda.
+
 Siguiente:
 
-3. Flujo de tareas de Linear hasta el PR.
+3. Flujo de tareas de Linear hasta el PR sin intervención (webhook).
 5. Despliegue, vigilancia posterior y métricas por modelo y rol.
 6. Servidor MCP para usar `sq` desde cualquier cliente.
 
@@ -243,6 +276,11 @@ Siguiente:
 ```sh
 make check   # gofmt, go vet y pruebas
 ```
+
+Cómo contribuir: [`CONTRIBUTING.md`](CONTRIBUTING.md). Cambios de cada
+versión: [`CHANGELOG.md`](CHANGELOG.md). Preguntas frecuentes:
+[`docs/faq.md`](docs/faq.md). Para reportar un problema de seguridad:
+[`SECURITY.md`](SECURITY.md).
 
 Si estás aprendiendo Go con este repo, empieza por
 [`docs/aprender-go.md`](docs/aprender-go.md).

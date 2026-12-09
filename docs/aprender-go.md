@@ -66,6 +66,6 @@ punto apunta a un archivo real del repo.
 
 1. Agrega una regla a la política (por ejemplo, escalar si el PR no tiene
    pruebas) con su caso en `policy_test.go`.
-2. Agrega `sq task stats`, que muestre costo y pasos por rol, leyendo la tabla
+2. Agrega un comando nuevo, `task stats`, que muestre costo y pasos por rol, leyendo la tabla
    `steps`.
 3. Corre `make check` y deja todo en verde.

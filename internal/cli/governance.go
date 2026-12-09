@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -174,20 +175,24 @@ func (a app) usageScan(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	claude, codex, err := scanUsage(ctx, s, *claudeDir, *codexDir, time.Now().Add(-*since))
+	claude, codex, skipped, err := scanUsage(ctx, s, *claudeDir, *codexDir, time.Now().Add(-*since))
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"agentRuns": claude + codex, "claude": claude, "codex": codex})
+	if skipped == nil {
+		skipped = []string{}
+	}
+	// skipped: registros que no se pudieron leer; su consumo no está contado.
+	return a.print(map[string]any{"agentRuns": claude + codex, "claude": claude, "codex": codex, "skipped": skipped})
 }
 
 // scanUsage lee los registros de Claude Code y Codex modificados desde from y
 // guarda el consumo de los agentes de la squad. Una carpeta vacía es la de
 // siempre en HOME. Las instancias del hub escriben en las mismas carpetas.
-func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, from time.Time) (claude, codex int, err error) {
+func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, from time.Time) (claude, codex int, skipped []string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if claudeDir == "" {
 		claudeDir = filepath.Join(home, ".claude", "projects")
@@ -195,18 +200,28 @@ func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, 
 	if codexDir == "" {
 		codexDir = filepath.Join(home, ".codex", "sessions")
 	}
-	cl, err := usage.ScanClaude(claudeDir, from)
+	cl, skippedClaude, err := usage.ScanClaude(claudeDir, from)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	cx, err := usage.ScanCodex(codexDir, from)
+	cx, skippedCodex, err := usage.ScanCodex(codexDir, from)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
+	// Un hilo de tech lead solo cuenta si su marca es de una tarea de esta
+	// base: la misma referencia y el mismo instante de creación.
+	foreign := func(r usage.Record) bool {
+		if r.TaskStamp == 0 {
+			return false
+		}
+		t, err := s.TaskByRef(ctx, r.Ref)
+		return err != nil || t.CreatedAt.UnixMilli() != r.TaskStamp
+	}
+	cl, cx = slices.DeleteFunc(cl, foreign), slices.DeleteFunc(cx, foreign)
 	if err := s.SaveUsage(ctx, append(cl, cx...)); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	return len(cl), len(cx), nil
+	return len(cl), len(cx), append(skippedClaude, skippedCodex...), nil
 }
 
 // checkBudget frena una delegación cuando la tarea ya pasó su presupuesto.
@@ -218,8 +233,10 @@ func checkBudget(ctx context.Context, c *config.Config, s *store.Store, t store.
 	if c.Policy.TaskBudgetTokens == 0 && c.Policy.TaskBudgetUSD == 0 {
 		return "", nil
 	}
-	if _, _, err := scanUsage(ctx, s, "", "", t.CreatedAt.Add(-time.Minute)); err != nil {
+	if _, _, skipped, err := scanUsage(ctx, s, "", "", t.CreatedAt.Add(-time.Minute)); err != nil {
 		warning = "no se pudo leer el consumo reciente de los agentes (" + err.Error() + "): el tope se comparó con el último sq usage scan"
+	} else if len(skipped) > 0 {
+		warning = fmt.Sprintf("%d registro(s) de agentes no se pudieron leer y su consumo no está contado (el primero: %s)", len(skipped), skipped[0])
 	}
 	spent, err := spend(ctx, c, s, t)
 	if err != nil {
@@ -255,9 +272,11 @@ func (a app) usageReport(ctx context.Context, args []string) error {
 		return err
 	}
 	var total struct {
-		Runs                                    int
-		InputTokens, CachedTokens, OutputTokens int64
-		Minutes                                 float64
+		Runs         int     `json:"runs"`
+		InputTokens  int64   `json:"inputTokens"`
+		CachedTokens int64   `json:"cachedTokens"`
+		OutputTokens int64   `json:"outputTokens"`
+		Minutes      float64 `json:"minutes"`
 	}
 	// costUsd suma solo los modelos con precio en pricing; los demás van en
 	// unpricedModels para que nadie confunda "sin precio" con "gratis".
@@ -276,7 +295,15 @@ func (a app) usageReport(ctx context.Context, args []string) error {
 		}
 	}
 	slices.Sort(unpriced)
-	return a.print(map[string]any{"rows": rows, "total": total, "costUsd": cost, "unpricedModels": unpriced})
+	// Listas vacías como [] y no null: los agentes leen el JSON tal cual.
+	if unpriced == nil {
+		unpriced = []string{}
+	}
+	out := map[string]any{"rows": rows, "total": total, "costUsd": cost, "unpricedModels": unpriced}
+	if len(rows) == 0 {
+		out["rows"] = []any{}
+	}
+	return a.print(out)
 }
 
 func (a app) trust(ctx context.Context, args []string) error {
@@ -306,6 +333,68 @@ func (a app) trust(ctx context.Context, args []string) error {
 	var out []gate.Trust
 	for _, name := range slices.Sorted(maps.Keys(c.TaskTypes)) {
 		out = append(out, gate.Assess(name, c.TaskTypes[name].Autonomy, byType[name]))
+	}
+	return a.print(out)
+}
+
+// waiting es una propuesta pendiente tal como se le muestra al humano.
+type waiting struct {
+	store.PendingGate
+	WaitingHours float64 `json:"waitingHours"`
+	Answer       string  `json:"answer"`
+}
+
+// pendingForHuman arma la bandeja: qué espera respuesta, hace cuánto y con
+// qué comando se registra la decisión.
+func pendingForHuman(ctx context.Context, s *store.Store, older time.Duration, brief bool) ([]waiting, error) {
+	pending, err := s.PendingGates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []waiting{}
+	for _, p := range pending {
+		age := time.Since(p.Since)
+		if age < older {
+			continue
+		}
+		if brief {
+			p.Proposal = firstLine(strings.TrimSpace(p.Proposal))
+		}
+		out = append(out, waiting{
+			PendingGate:  p,
+			WaitingHours: math.Round(age.Hours()*10) / 10,
+			Answer: fmt.Sprintf("sq gate approve|reject -task %d -gate %s -proposal %d -quote \"<palabras del humano>\"",
+				p.Task, p.Gate, p.ProposalID),
+		})
+	}
+	return out, nil
+}
+
+// gatePending es la bandeja del humano: todo lo que la squad le propuso y
+// sigue sin respuesta, en todas las tareas. Sin esto una propuesta hecha en
+// una corrida programada se queda esperando sin que nadie lo note.
+func (a app) gatePending(ctx context.Context, args []string) error {
+	fs := flags("gate pending")
+	fs.String("config", "", "ruta de squadron.yaml (no se usa; se acepta por consistencia)")
+	dbPath := fs.String("db", "", "ruta de la base")
+	older := fs.Duration("older", 0, "solo lo que espera hace más de este lapso, por ejemplo 24h")
+	brief := fs.Bool("brief", false, "solo la primera línea de cada propuesta")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	pending, err := pendingForHuman(ctx, s, *older, *brief)
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"count": len(pending), "pending": pending}
+	if len(pending) > 0 {
+		out["oldestHours"] = pending[0].WaitingHours
+		out["next"] = "muestra cada propuesta al humano y registra su respuesta con el comando de answer; nunca respondas por él"
 	}
 	return a.print(out)
 }

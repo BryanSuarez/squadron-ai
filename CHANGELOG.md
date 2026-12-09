@@ -1,0 +1,81 @@
+# Cambios
+
+Lo que cambia en cada versión de `sq`, de la más nueva a la más vieja. Las
+versiones siguen `vMAYOR.MENOR.PARCHE`; `sq update` instala la última.
+
+## Sin publicar
+
+### Al actualizar
+
+- La configuración de fábrica ya no trae las organizaciones ni las claves de
+  equipo de una squad concreta. Si eres tech lead, agrega las tuyas a
+  `~/.squadron/squadron.yaml` (`review.orgs`, `review.issue_keys`) o vuelve a
+  crear el archivo con `sq config init -teams … -tech-lead -orgs …`.
+  `sq doctor` avisa si falta.
+- `sq usage report` cambió los nombres de `total` (`runs`, `inputTokens`,
+  `cachedTokens`, `outputTokens`, `minutes`), igual que las filas.
+- La base pasa al formato 8. Antes de migrar queda una copia al lado
+  (`squadron.db.antes-de-v8`).
+
+### Nuevo
+
+- `sq gate pending`: la bandeja de todo lo que espera tu decisión.
+- `sq pr parts`: revisión de PRs grandes por partes, con el reparto aprobado
+  por el humano.
+- `sq pr shadow`: revisión en sombra de PRs ya cerrados, para medir cuánto
+  coincide la squad con el humano sin publicar nada.
+- `sq lessons add | list | retire`: las correcciones del humano viajan en los
+  encargos del rol.
+- `sq backup` y `sq clean`: copia consistente de la base y limpieza de
+  encargos y borradores viejos.
+- `sq doctor -catalog F`: revisa, con el catálogo de T3, que haya dos familias
+  de proveedor y un modelo para cada rol.
+- `sq templates export`: las plantillas (PR, workflow, barrido) viajan en el
+  binario.
+- `sq config show` y `sq config init -reviewer`.
+- `sq help <comando>` y `-h` en cada comando y grupo.
+- El tope de gasto cuenta el hilo del tech lead, no solo a los especialistas.
+
+### Corregido
+
+- Varios `sq` a la vez ya no fallan con «database is locked» ni pierden datos.
+- Si GitHub no confirma una publicación, `sq pr post` no la repite sola
+  (`-force` después de mirar el PR); una aprobación no se repite sobre el
+  mismo commit.
+- Un merge hecho a mano después de un intento fallido de la squad ya no se
+  cuenta como suyo.
+- `sq delegate` no gasta revisores en un PR con el CI en curso o en rojo, en
+  borrador o con conflictos.
+- Las rutas sensibles con `./`, `/` inicial o una carpeta sin comodines ya
+  coinciden.
+- `SHA-256`, `UTF-8` o `GPT-4` en un título ya no se toman por una tarea.
+- `gh` colgado no deja colgado a `sq` (límite de 2 minutos); Ctrl+C corta
+  limpio.
+- Los registros de agentes detrás de un enlace simbólico se cuentan; los que
+  no se pueden leer se avisan en vez de frenar todo.
+- Una respuesta con más de un bloque de resultado, o que aprueba con
+  hallazgos `major`, se rechaza.
+- Los errores de uso salen también como JSON y con una pista de ayuda.
+
+## v0.5.0 — 2026-12-08
+
+- Tope de gasto en tokens por tarea, sin necesidad de precios.
+- Familias de proveedor: el hub y la cuenta personal son un mismo lado en la
+  revisión cruzada.
+- Revisión cruzada automática dentro de cada tarea (`checks`).
+- `sq linear issue | mine | sweep`: Linear directo con tu API key.
+- La revisión de PRs solo corre en la instalación del tech lead
+  (`review.enabled`) y en sus organizaciones (`review.orgs`).
+- La aprobación en GitHub sale con cuenta de servicio o con tu autorización.
+- `sq config init -teams`; base con permisos privados.
+
+## v0.4.0 — 2026-12-04
+
+- `sq doctor` y `sq update` (checksum y atestación de procedencia).
+- Configuración por capas: tu `squadron.yaml` guarda solo lo que cambias.
+- CI y releases firmadas para macOS y Linux (arm64 y amd64).
+- Revisión de los PRs del equipo: cola, revisión cruzada por rondas,
+  calibración, publicación y merge con reglas, métricas.
+- Tipos de entregable, compuertas humanas, niveles de autonomía y medición de
+  tokens.
+- Roles, contratos de respuesta y delegación del escuadrón.

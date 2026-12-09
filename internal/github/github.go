@@ -17,16 +17,26 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Runner ejecuta gh con los argumentos dados y devuelve su salida estándar.
 // env se agrega al entorno del proceso (por ejemplo GH_TOKEN=…).
 type Runner func(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error)
 
+// Timeout es lo máximo que sq espera a una llamada de gh. Sin tope, un gh
+// colgado (red caída a medias, un prompt de credenciales) deja colgada la
+// corrida programada y a todos los que esperan la base.
+var Timeout = 2 * time.Minute
+
 // CLI es el Runner real: ejecuta el binario gh.
 func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", args...)
-	cmd.Env = append(os.Environ(), env...)
+	// gh nunca debe quedarse esperando una respuesta en el teclado.
+	cmd.Env = append(os.Environ(), append([]string{"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1"}, env...)...)
+	cmd.WaitDelay = 5 * time.Second
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -34,6 +44,9 @@ func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byt
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("gh %s: sin respuesta en %s", strings.Join(args[:min(len(args), 3)], " "), Timeout)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -43,9 +56,10 @@ func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byt
 	return out, nil
 }
 
-// Client habla con GitHub. writeEnv se usa solo al publicar revisiones: así
-// los comentarios pueden salir de una cuenta de servicio mientras la
-// aprobación y el merge salen de la cuenta del humano.
+// Client habla con GitHub. writeEnv se usa en todo lo que escribe: publicar
+// revisiones, aprobar y mergear. Con el token de una cuenta de servicio, todo
+// eso sale a nombre de ella; vacío, sale con la cuenta de gh del humano. Las
+// lecturas siempre van con la cuenta del humano.
 type Client struct {
 	run      Runner
 	writeEnv []string
@@ -100,6 +114,9 @@ type PR struct {
 	// Files incluye las rutas de origen de los renombres: mover un archivo
 	// fuera de una ruta sensible también toca esa ruta.
 	Files []string `json:"files"`
+	// FileLines: líneas cambiadas de cada archivo del PR (sin las rutas de
+	// origen de los renombres). Sirve para repartir un PR grande en partes.
+	FileLines map[string]int `json:"fileLines,omitempty"`
 	// FilesComplete es false si GitHub no devolvió la lista entera (tope de
 	// 3000 archivos o menos archivos de los que dice changedFiles).
 	FilesComplete bool      `json:"filesComplete"`
@@ -137,9 +154,12 @@ func (c Checks) State() string {
 
 const searchFields = "number,repository,title"
 
-// ReviewRequested devuelve los PRs abiertos que piden revisión al usuario de gh.
+// ReviewRequested devuelve los PRs abiertos que piden revisión directamente
+// al usuario de gh. user-review-requested deja fuera los pedidos a un equipo
+// del que es miembro: si no, cada tech lead de ese equipo revisaría el mismo
+// PR. Es el mismo criterio del webhook (requested_reviewer.login).
 func (c *Client) ReviewRequested(ctx context.Context) ([]Summary, error) {
-	out, err := c.run(ctx, nil, nil, "search", "prs", "--review-requested=@me", "--state=open",
+	out, err := c.run(ctx, nil, nil, "search", "prs", "user-review-requested:@me", "--state=open",
 		"--json", searchFields, "--limit", "100")
 	if err != nil {
 		return nil, err
@@ -181,19 +201,52 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (PR, 
 	if err != nil {
 		return PR{}, err
 	}
-	pr.Files, pr.FilesComplete = parseFiles(string(files), pr.ChangedFiles)
+	pr.Files, pr.FileLines, pr.FilesComplete = parseFiles(string(files), pr.ChangedFiles)
 	return pr, nil
 }
 
-// filesJQ emite una línea por ruta: "f<TAB>ruta" y, si es un renombre,
-// "p<TAB>ruta de origen". Las rutas pueden tener espacios.
-const filesJQ = `.[] | "f\t" + .filename, (if .previous_filename then "p\t" + .previous_filename else empty end)`
+// HumanReview es una revisión ya publicada en un PR.
+type HumanReview struct {
+	Login string    `json:"login"`
+	State string    `json:"state"` // APPROVED | CHANGES_REQUESTED | COMMENTED | DISMISSED
+	SHA   string    `json:"sha"`
+	At    time.Time `json:"at"`
+	Body  string    `json:"body"` // solo el comienzo: alcanza para saber quién la escribió
+}
+
+const reviewsJQ = `.[] | {login: .user.login, state: .state, sha: .commit_id, at: .submitted_at, body: ((.body // "") | .[0:120])}`
+
+// Reviews devuelve las revisiones publicadas en un PR, en orden.
+func (c *Client) Reviews(ctx context.Context, repo string, number int) ([]HumanReview, error) {
+	out, err := c.run(ctx, nil, nil, "api", "--paginate",
+		fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number), "--jq", reviewsJQ)
+	if err != nil {
+		return nil, err
+	}
+	var reviews []HumanReview
+	for line := range strings.SplitSeq(strings.TrimSpace(string(out)), "\n") {
+		if line == "" {
+			continue
+		}
+		var r HumanReview
+		if err := json.Unmarshal([]byte(line), &r); err != nil {
+			return nil, fmt.Errorf("leer las revisiones de %s: %w", Ref(repo, number), err)
+		}
+		reviews = append(reviews, r)
+	}
+	return reviews, nil
+}
+
+// filesJQ emite una línea por ruta: "f<TAB>líneas cambiadas<TAB>ruta" y, si
+// es un renombre, "p<TAB>ruta de origen". Las rutas pueden tener espacios.
+const filesJQ = `.[] | "f\t" + ((.additions + .deletions) | tostring) + "\t" + .filename, (if .previous_filename then "p\t" + .previous_filename else empty end)`
 
 // maxListedFiles es el tope de archivos que devuelve la API de GitHub.
 const maxListedFiles = 3000
 
-func parseFiles(out string, changed int) ([]string, bool) {
+func parseFiles(out string, changed int) ([]string, map[string]int, bool) {
 	files := []string{}
+	lines := map[string]int{}
 	listed := 0
 	for line := range strings.SplitSeq(strings.TrimRight(out, "\n"), "\n") {
 		kind, path, ok := strings.Cut(line, "\t")
@@ -202,12 +255,22 @@ func parseFiles(out string, changed int) ([]string, bool) {
 		}
 		if kind == "f" {
 			listed++
+			// "f<TAB>líneas<TAB>ruta"; sin el número, la ruta sola.
+			if n, rest, ok := strings.Cut(path, "\t"); ok {
+				if count, err := strconv.Atoi(n); err == nil && rest != "" {
+					path = rest
+					lines[path] = count
+				}
+			}
+			if _, ok := lines[path]; !ok {
+				lines[path] = 0
+			}
 		}
 		if !slices.Contains(files, path) {
 			files = append(files, path)
 		}
 	}
-	return files, listed >= changed && listed < maxListedFiles
+	return files, lines, listed >= changed && listed < maxListedFiles
 }
 
 func parseView(data []byte) (PR, error) {
@@ -325,8 +388,32 @@ var ErrInlineRejected = errors.New("GitHub rechazó los comentarios por línea")
 // PostReview publica una revisión. Si GitHub rechaza los comentarios por
 // línea, la publica sin ellos con fallback como cuerpo y devuelve
 // ErrInlineRejected junto con el resultado.
+// MaxBody es el largo máximo que GitHub acepta en el cuerpo de una revisión o
+// de un comentario (65 536 caracteres), con margen.
+const MaxBody = 60000
+
+// ClampBody recorta un texto que GitHub rechazaría por largo, y lo dice. Sin
+// esto, una revisión con muchos hallazgos falla con 422 y no se publica nada.
+func ClampBody(s string) string {
+	if utf8.RuneCountInString(s) <= MaxBody {
+		return s
+	}
+	const note = "\n\n… _Texto recortado: superaba el largo que GitHub acepta. Los hallazgos completos están en `sq pr show`._\n"
+	r := []rune(s)
+	cut := string(r[:MaxBody-utf8.RuneCountInString(note)])
+	// Se corta en un fin de línea para no dejar un hallazgo a medias.
+	if i := strings.LastIndex(cut, "\n"); i > len(cut)/2 {
+		cut = cut[:i]
+	}
+	return cut + note
+}
+
 func (c *Client) PostReview(ctx context.Context, repo string, number int, r Review, fallback string) error {
 	path := fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number)
+	r.Body, fallback = ClampBody(r.Body), ClampBody(fallback)
+	for i := range r.Comments {
+		r.Comments[i].Body = ClampBody(r.Comments[i].Body)
+	}
 	body, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -347,22 +434,24 @@ func (c *Client) PostReview(ctx context.Context, repo string, number int, r Revi
 	return ErrInlineRejected
 }
 
-// Approve aprueba el commit revisado con la cuenta del humano. La aprobación
+// Approve aprueba el commit revisado con la misma cuenta que publica las
+// revisiones: nunca con la del humano si hay cuenta de servicio. La aprobación
 // queda atada a headSHA: si el autor empuja otro commit, GitHub la muestra
 // sobre el anterior.
 func (c *Client) Approve(ctx context.Context, repo string, number int, headSHA, body string) error {
-	payload, err := json.Marshal(Review{CommitID: headSHA, Body: body, Event: "APPROVE"})
+	payload, err := json.Marshal(Review{CommitID: headSHA, Body: ClampBody(body), Event: "APPROVE"})
 	if err != nil {
 		return err
 	}
-	_, err = c.run(ctx, payload, nil, "api", "--method", "POST",
+	_, err = c.run(ctx, payload, c.writeEnv, "api", "--method", "POST",
 		fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number), "--input", "-")
 	return err
 }
 
-// Merge hace squash and merge solo si la rama sigue en el commit revisado.
+// Merge hace squash and merge solo si la rama sigue en el commit revisado,
+// con la misma cuenta que aprueba.
 func (c *Client) Merge(ctx context.Context, repo string, number int, headSHA, subject string) error {
-	_, err := c.run(ctx, nil, nil, "pr", "merge", strconv.Itoa(number), "-R", repo, "--squash",
+	_, err := c.run(ctx, nil, c.writeEnv, "pr", "merge", strconv.Itoa(number), "-R", repo, "--squash",
 		"--match-head-commit", headSHA, "--subject", subject, "--body", "")
 	return err
 }

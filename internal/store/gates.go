@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
+	"github.com/BryanSuarez/squadron-ai/internal/task"
 )
 
 // ClassifyTask fija el tipo de entregable. Si cambia y el entendimiento ya
@@ -182,6 +183,47 @@ func (s *Store) Decisions(ctx context.Context) ([]Decision, error) {
 		}
 		d.Approved = status == "approved"
 		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// PendingGate es una propuesta que espera la respuesta del humano.
+type PendingGate struct {
+	Task       int64     `json:"task"`
+	Ref        string    `json:"ref"`
+	Title      string    `json:"title"`
+	Kind       string    `json:"kind"`
+	State      string    `json:"state"`
+	Gate       gate.Gate `json:"gate"`
+	ProposalID int64     `json:"proposalId"`
+	Proposal   string    `json:"proposal"`
+	Since      time.Time `json:"since"`
+}
+
+// PendingGates devuelve las propuestas sin responder de las tareas que
+// siguen abiertas, de la más vieja a la más nueva. Una propuesta cuenta solo
+// si es lo último que pasó con esa compuerta en su tarea.
+func (s *Store) PendingGates(ctx context.Context) ([]PendingGate, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT t.id, t.ref, t.title, t.kind, t.state, g.gate, g.id, g.proposal, g.created_at
+		 FROM gates g JOIN tasks t ON t.id = g.task_id
+		 WHERE g.status = 'pending'
+		   AND g.id = (SELECT max(id) FROM gates WHERE task_id = g.task_id AND gate = g.gate)
+		   AND t.state NOT IN (?, ?, ?)
+		 ORDER BY g.created_at, g.id`, task.Done, task.Failed, task.Closed)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []PendingGate{}
+	for rows.Next() {
+		var p PendingGate
+		var at int64
+		if err := rows.Scan(&p.Task, &p.Ref, &p.Title, &p.Kind, &p.State, &p.Gate, &p.ProposalID, &p.Proposal, &at); err != nil {
+			return nil, err
+		}
+		p.Since = time.UnixMilli(at)
+		out = append(out, p)
 	}
 	return out, rows.Err()
 }

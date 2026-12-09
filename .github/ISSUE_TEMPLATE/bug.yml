@@ -1,0 +1,35 @@
+name: Algo no funciona
+description: sq falla, se cuelga o hace algo distinto a lo documentado
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Un problema de seguridad no va aquí: usa Security → Report a vulnerability (ver SECURITY.md).
+        No pegues tokens, API keys, URLs de webhook ni archivos de ~/.squadron.
+  - type: textarea
+    id: que-paso
+    attributes:
+      label: Qué pasó
+      description: El comando que corriste y lo que respondió (el JSON de error sirve).
+    validations:
+      required: true
+  - type: textarea
+    id: esperado
+    attributes:
+      label: Qué esperabas
+    validations:
+      required: true
+  - type: textarea
+    id: doctor
+    attributes:
+      label: Salida de sq doctor
+      description: Trae la versión y el estado de la instalación. Revisa que no tenga nada privado antes de pegarla.
+      render: json
+    validations:
+      required: true
+  - type: input
+    id: sistema
+    attributes:
+      label: Sistema
+      placeholder: macOS 15 arm64, Ubuntu 24.04 amd64…

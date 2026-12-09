@@ -22,6 +22,23 @@ func TestCompileGlob(t *testing.T) {
 		{"src/?.go", "src/a.go", true},
 		{"src/?.go", "src/ab.go", false},
 		{"a.b", "axb", false},
+		// Formas que antes no coincidían con nada.
+		{"infra/", "infra/main.tf", true},
+		{"infra/", "apps/infra/vpc/main.tf", true},
+		{"terraform", "terraform/main.tf", true},
+		{"terraform", "ops/terraform/modules/vpc.tf", true},
+		{"terraform", "docs/terraform.md", false},
+		{"/deploy/**", "deploy/prod.yaml", true},
+		{"/deploy/**", "apps/deploy/prod.yaml", false},
+		{"./k8s/**", "k8s/api/deployment.yaml", true},
+		{"/Makefile", "Makefile", true},
+		{"/Makefile", "apps/Makefile", false},
+		{"wrangler.jsonc", "wrangler.jsonc.bak", false},
+	}
+	for _, bad := range []string{"", "/", "./", "  "} {
+		if _, err := compileGlob(bad); err == nil {
+			t.Errorf("%q no nombra ninguna ruta: debía ser un error", bad)
+		}
 	}
 	for _, tt := range tests {
 		re, err := compileGlob(tt.pattern)
@@ -97,6 +114,17 @@ func TestEvaluate(t *testing.T) {
 				t.Fatalf("motivos =\n%q\nwant\n%q", got.Reasons, tt.reasons)
 			}
 		})
+	}
+}
+
+// Las rutas propias de la squad se suman a las de fábrica en vez de
+// reemplazarlas.
+func TestExtraSensitivePathsAddToTheDefaults(t *testing.T) {
+	p := Policy{SensitivePaths: []string{"**/migrations/**"}, ExtraSensitivePaths: []string{"Dockerfile"}, MaxChangedLines: 800}
+	got := p.Evaluate(Change{Action: ActionMerge, Files: []string{"db/migrations/001.sql", "Dockerfile", "src/a.ts"}, ChangedLines: 10, LinkedIssue: "AI-1"}).Reasons
+	want := "toca rutas sensibles: db/migrations/001.sql, Dockerfile"
+	if len(got) != 1 || got[0] != want {
+		t.Fatalf("got %v, want [%s]", got, want)
 	}
 }
 

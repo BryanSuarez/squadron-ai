@@ -17,6 +17,10 @@ import (
 type Policy struct {
 	// Rutas que nunca se mergean sin humano: migraciones, infra, secretos.
 	SensitivePaths []string `yaml:"sensitive_paths"`
+	// Rutas sensibles propias de la squad, que se suman a SensitivePaths. En
+	// el archivo del usuario una lista reemplaza a la de fábrica: escribir
+	// sensitive_paths para agregar una ruta quitaría las demás.
+	ExtraSensitivePaths []string `yaml:"extra_sensitive_paths"`
 	// Un PR más grande que esto se revisa con humano.
 	MaxChangedLines int `yaml:"max_changed_lines"`
 	// Tope de gasto en modelos por tarea, en dólares. Solo cuenta los
@@ -70,6 +74,11 @@ func (p Policy) Validate() error {
 	for _, pattern := range p.SensitivePaths {
 		if _, err := compileGlob(pattern); err != nil {
 			errs = append(errs, fmt.Errorf("policy.sensitive_paths %q: %w", pattern, err))
+		}
+	}
+	for _, pattern := range p.ExtraSensitivePaths {
+		if _, err := compileGlob(pattern); err != nil {
+			errs = append(errs, fmt.Errorf("policy.extra_sensitive_paths %q: %w", pattern, err))
 		}
 	}
 	for _, s := range p.PlanApprovalSizes {
@@ -138,8 +147,9 @@ func (p Policy) OverBudget(tokens int64, usd float64, grants int) []string {
 }
 
 func (p Policy) sensitiveFiles(files []string) []string {
-	patterns := make([]*regexp.Regexp, 0, len(p.SensitivePaths))
-	for _, s := range p.SensitivePaths {
+	all := slices.Concat(p.SensitivePaths, p.ExtraSensitivePaths)
+	patterns := make([]*regexp.Regexp, 0, len(all))
+	for _, s := range all {
 		if re, err := compileGlob(s); err == nil { // Validate ya reportó los inválidos
 			patterns = append(patterns, re)
 		}

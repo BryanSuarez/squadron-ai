@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Problema de seguridad
+    url: https://github.com/BryanSuarez/squadron-ai/security/advisories/new
+    about: Repórtalo en privado, no en un issue público.
+  - name: Preguntas frecuentes
+    url: https://github.com/BryanSuarez/squadron-ai/blob/main/docs/faq.md
+    about: Instalación, uso, seguridad y costo.

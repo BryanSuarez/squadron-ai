@@ -61,6 +61,11 @@ var transitions = map[State][]State{
 	Deploying:        {Done, AwaitingHuman, Failed, Closed},
 	// Un PR cerrado puede reabrirse en GitHub.
 	Closed: {Queued},
+	// Una tarea que falló (se cayó el proveedor, se acabó el presupuesto) se
+	// puede reintentar: la referencia es única, así que sin esta salida no
+	// habría forma de volver a trabajarla. done sí es final: lo que venga
+	// después de entregar es otra tarea.
+	Failed: {Queued},
 }
 
 // ParseState acepta solo estados conocidos.

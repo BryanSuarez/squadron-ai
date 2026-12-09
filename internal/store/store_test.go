@@ -3,6 +3,7 @@ package store
 import (
 	"context"
 	"errors"
+	"fmt"
 	"os"
 	"path/filepath"
 	"testing"
@@ -120,5 +121,160 @@ func TestOpenKeepsTheDatabasePrivate(t *testing.T) {
 	}
 	if perm := info.Mode().Perm(); perm != 0o600 {
 		t.Fatalf("permisos = %04o, want 0600", perm)
+	}
+}
+
+// Varios procesos sq abren la base a la vez (revisores que terminan juntos,
+// tareas programadas): ninguno puede fallar con "database is locked" ni
+// repetir una migración.
+func TestConcurrentProcessesShareTheDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sq.db")
+	const procs, moves = 8, 6
+	errs := make(chan error, procs)
+	for p := 0; p < procs; p++ {
+		go func(p int) {
+			// Cada goroutine abre su propia conexión, como un proceso aparte,
+			// sobre una base que aún no existe: todas intentan migrarla.
+			s, err := Open(ctx, path)
+			if err != nil {
+				errs <- fmt.Errorf("open: %w", err)
+				return
+			}
+			defer s.Close()
+			tk, _, err := s.AddTask(ctx, task.KindIssue, fmt.Sprintf("AI-%d", p), "t", "")
+			if err != nil {
+				errs <- fmt.Errorf("add: %w", err)
+				return
+			}
+			for i := 0; i < moves; i++ {
+				to := task.Analyzing
+				if i%2 == 1 {
+					to = task.AwaitingHuman
+				}
+				if _, err := s.MoveTask(ctx, tk.ID, to, "ida y vuelta"); err != nil {
+					errs <- fmt.Errorf("move %d: %w", i, err)
+					return
+				}
+			}
+			errs <- nil
+		}(p)
+	}
+	for p := 0; p < procs; p++ {
+		if err := <-errs; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Una base escrita por una versión más nueva no se toca: un binario viejo
+// escribiría sin las reglas nuevas.
+func TestOpenRefusesANewerDatabase(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sq.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", len(migrations)+1)); err != nil {
+		t.Fatal(err)
+	}
+	s.Close()
+	if _, err := Open(ctx, path); !errors.Is(err, ErrNewerSchema) {
+		t.Fatalf("err = %v, want ErrNewerSchema", err)
+	}
+}
+
+// Mover una tarea al estado en el que ya está no falla ni deja un evento:
+// pasa cuando dos procesos la mueven a la vez.
+func TestMoveTaskToTheSameStateIsANoOp(t *testing.T) {
+	ctx := context.Background()
+	s, err := Open(ctx, filepath.Join(t.TempDir(), "sq.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	tk, _, err := s.AddTask(ctx, task.KindPRReview, "acme/app#1", "t", "acme/app")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.MoveTask(ctx, tk.ID, task.Reviewing, "primero"); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.MoveTask(ctx, tk.ID, task.Reviewing, "segundo, a la vez")
+	if err != nil || got.State != task.Reviewing {
+		t.Fatalf("state = %v, err = %v", got.State, err)
+	}
+	var events int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM events WHERE task_id = ?`, tk.ID).Scan(&events); err != nil || events != 1 {
+		t.Fatalf("eventos = %d, err = %v", events, err)
+	}
+}
+
+// Backup deja una copia que se puede abrir y tiene los datos; no pisa otra.
+func TestBackup(t *testing.T) {
+	ctx := context.Background()
+	dir := t.TempDir()
+	s, err := Open(ctx, filepath.Join(dir, "sq.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, _, err := s.AddTask(ctx, task.KindIssue, "AI-1", "t", ""); err != nil {
+		t.Fatal(err)
+	}
+	dest := filepath.Join(dir, "copia.db")
+	if err := s.Backup(ctx, dest); err != nil {
+		t.Fatal(err)
+	}
+	if info, err := os.Stat(dest); err != nil || info.Mode().Perm() != 0o600 {
+		t.Fatalf("la copia debe quedar privada: %v %v", info, err)
+	}
+	c, err := Open(ctx, dest)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	if _, err := c.TaskByRef(ctx, "AI-1"); err != nil {
+		t.Fatalf("la copia no tiene la tarea: %v", err)
+	}
+	if err := s.Backup(ctx, dest); err == nil {
+		t.Fatal("un respaldo no debe pisar otro")
+	}
+	if err := Health(ctx, dest); err != nil {
+		t.Fatalf("la copia debe estar sana: %v", err)
+	}
+}
+
+// Al abrir una base de una versión anterior queda una copia de cómo estaba.
+func TestOpenBacksUpBeforeMigrating(t *testing.T) {
+	ctx := context.Background()
+	path := filepath.Join(t.TempDir(), "sq.db")
+	s, err := Open(ctx, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := s.AddTask(ctx, task.KindIssue, "AI-1", "t", ""); err != nil {
+		t.Fatal(err)
+	}
+	// Se simula una base de la versión anterior: sin las tablas de la
+	// última migración y con su número de versión.
+	prev := len(migrations) - 1
+	for _, stmt := range []string{"DROP TABLE lessons", "DROP TABLE shadow_reviews", fmt.Sprintf("PRAGMA user_version = %d", prev)} {
+		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.Close()
+	if s, err = Open(ctx, path); err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	backup := fmt.Sprintf("%s.antes-de-v%d", path, len(migrations))
+	if err := Health(ctx, backup); err != nil {
+		t.Fatalf("debía quedar una copia sana de antes de migrar: %v", err)
+	}
+	if _, err := s.TaskByRef(ctx, "AI-1"); err != nil {
+		t.Fatalf("la base migrada perdió la tarea: %v", err)
 	}
 }

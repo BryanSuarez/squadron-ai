@@ -266,7 +266,7 @@ func TestUsageScanAndReport(t *testing.T) {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
 	}
 	r = run(t, "", "usage", "report", "-db", db, "-ref", "AI-611")
-	if r.code != 0 || !strings.Contains(r.stdout, `"OutputTokens": 588`) {
+	if r.code != 0 || !strings.Contains(r.stdout, `"outputTokens": 588`) {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
 	}
 }
@@ -439,11 +439,14 @@ func TestConfigInitForASquad(t *testing.T) {
 		t.Fatalf("el archivo de un dev enciende la revisión:\n%s", data)
 	}
 	lead := filepath.Join(t.TempDir(), "squadron.yaml")
-	if r := run(t, "", "config", "init", "-path", lead, "-teams", "TOK", "-tech-lead"); r.code != 0 {
+	if r := run(t, "", "config", "init", "-path", lead, "-teams", "TOK", "-tech-lead"); r.code != 2 || !strings.Contains(r.stderr, "-orgs") {
+		t.Fatalf("el tech lead sin organizaciones: code %d: %s", r.code, r.stderr)
+	}
+	if r := run(t, "", "config", "init", "-path", lead, "-teams", "TOK", "-tech-lead", "-orgs", "acme"); r.code != 0 {
 		t.Fatalf("code %d: %s", r.code, r.stderr)
 	}
 	data, err = os.ReadFile(lead)
-	if err != nil || !strings.Contains(string(data), "\n  enabled: true") {
+	if err != nil || !strings.Contains(string(data), "\n  enabled: true") || !strings.Contains(string(data), "orgs: [acme]") {
 		t.Fatalf("archivo del tech lead: %v\n%s", err, data)
 	}
 	if r := run(t, "", "config", "validate", "-config", lead); r.code != 0 {
@@ -469,7 +472,275 @@ func TestBudgetSurvivesUnreadableLogs(t *testing.T) {
 	}
 	r := run(t, "", "delegate", "-role", "linear-ops", "-task", "1", "-catalog", "../models/testdata/capabilities.json",
 		"-brief-dir", filepath.Join(dir, "briefs"), "-config", exampleConfig, "-db", db)
-	if r.code != 0 || !strings.Contains(r.stdout, "último sq usage scan") {
+	// La carpeta ilegible se salta, las demás se leen y el aviso lo dice.
+	if r.code != 0 || !strings.Contains(r.stdout, "no se pudieron leer") {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// Los agentes leen stdout: un fallo también sale ahí como JSON, y un error de
+// uso no entierra el mensaje bajo la ayuda completa.
+func TestFailuresAreJSONOnStdout(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sq.db")
+	r := run(t, "", "task", "show", "-db", db, "-id", "99")
+	var out map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != 1 || out["ok"] != false || out["error"] == "" {
+		t.Fatalf("code %d, stdout %q (%v)", r.code, r.stdout, err)
+	}
+	r = run(t, "", "task", "add", "-db", db)
+	out = nil
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != 2 || out["usage"] != true {
+		t.Fatalf("code %d, stdout %q (%v)", r.code, r.stdout, err)
+	}
+	if n := strings.Count(r.stderr, "\n"); n > 3 || !strings.Contains(r.stderr, "sq help task") {
+		t.Fatalf("un error de uso debe ser corto y decir dónde está la ayuda (%d líneas): %s", n, r.stderr)
+	}
+}
+
+// Un costo negativo o no numérico bajaría el gasto de la tarea.
+func TestStepAddRejectsBadCosts(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sq.db")
+	if r := run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-1", "-title", "t"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	for _, cost := range []string{"-5", "NaN", "Inf", "-Inf"} {
+		r := run(t, "", "step", "add", "-db", db, "-task", "1", "-role", "implementer", "-provider", "codex", "-model", "m", "-status", "ok", "-cost", cost)
+		if r.code != 2 {
+			t.Errorf("-cost %s: code %d, want 2: %s", cost, r.code, r.stderr)
+		}
+	}
+	if r := run(t, "", "step", "add", "-db", db, "-task", "1", "-role", "implementer", "-provider", "codex", "-model", "m", "-status", "ok", "-cost", "0.25"); r.code != 0 {
+		t.Fatalf("un costo válido debe aceptarse: %s", r.stderr)
+	}
+}
+
+// newCodeTask deja una tarea de tipo code con el entendimiento aprobado.
+func newCodeTask(t *testing.T, db, typ string) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"task", "add", "-db", db, "-kind", "issue", "-ref", "AI-90", "-title", "x"},
+		{"task", "move", "-db", db, "-id", "1", "-to", "analyzing"},
+		{"task", "classify", "-db", db, "-config", exampleConfig, "-id", "1", "-type", typ, "-note", "prueba"},
+	} {
+		if r := run(t, "", args...); r.code != 0 {
+			t.Fatalf("%v: %s", args, r.stderr)
+		}
+	}
+	if r := run(t, "Entiendo que piden X.", "gate", "propose", "-db", db, "-task", "1", "-gate", "understanding"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if r := run(t, "", "gate", "approve", "-db", db, "-task", "1", "-gate", "understanding", "-quote", "sí"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+}
+
+// critic va solo a la familia que no escribió el plan, sin -avoid; y trabaja
+// también en bugs.
+func TestCriticAvoidsThePlanner(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "sq.db")
+	newCodeTask(t, db, "bug")
+	st, err := store.Open(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.AddDelegation(context.Background(), store.Delegation{TaskID: 1, Role: "planner", Provider: "codex", Family: "codex", Model: "gpt-6.2-sol"})
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, "", "delegate", "-role", "critic", "-task", "1", "-catalog", "../models/testdata/capabilities.json",
+		"-brief-dir", filepath.Join(dir, "briefs"), "-config", exampleConfig, "-db", db)
+	if r.code != 0 || !strings.Contains(r.stdout, `"providerInstanceId": "claudeAgent"`) {
+		t.Fatalf("critic debía ir a claude sin -avoid: code %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+	// task show deja ver a quién se le encargó qué, para retomar la tarea.
+	show := run(t, "", "task", "show", "-db", db, "-config", exampleConfig, "-id", "1")
+	var out struct {
+		Delegations    []map[string]any
+		WaitingOnHuman []any
+		OverBudget     []any
+	}
+	if err := json.Unmarshal([]byte(show.stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Delegations) != 2 || out.Delegations[1]["role"] != "critic" || out.WaitingOnHuman == nil || out.OverBudget == nil {
+		t.Fatalf("task show = %s", show.stdout)
+	}
+}
+
+// Un plan que usa un rol que el tipo de tarea no permite se rechaza al
+// validarlo, no cuando sq delegate se niegue a mitad de camino.
+func TestResultCheckValidatesPlanRolesForTheTask(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sq.db")
+	newCodeTask(t, db, "config")
+	plan := "```json\n" + `{"status":"ok","summary":"plan","plan":{"size":"M","subtasks":[
+		{"id":"a","role":"developer","title":"ajustar permisos"},
+		{"id":"b","role":"browser-qa","title":"probar en el navegador","dependsOn":["a"]}]}}` + "\n```"
+	r := run(t, plan, "result", "check", "-role", "planner", "-config", exampleConfig)
+	if r.code != 0 {
+		t.Fatalf("sin -task el plan es válido: %s %s", r.stdout, r.stderr)
+	}
+	r = run(t, plan, "result", "check", "-role", "planner", "-config", exampleConfig, "-db", db, "-task", "1")
+	if r.code != 1 || !strings.Contains(r.stdout, "browser-qa") || !strings.Contains(r.stdout, `tipo \"config\"`) {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+}
+
+// Un approve con un hallazgo importante se contradice: lo importante se
+// corrige antes del merge.
+func TestApproveCannotCarryMajorFindings(t *testing.T) {
+	answer := "```json\n" + `{"status":"ok","summary":"bien","verdict":"approve","findings":[{"severity":"major","message":"falta validar"}]}` + "\n```"
+	r := run(t, answer, "result", "check", "-role", "reviewer", "-config", exampleConfig)
+	if r.code != 1 || !strings.Contains(r.stdout, "major") {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+	ok := strings.Replace(answer, "major", "minor", 1)
+	if r := run(t, ok, "result", "check", "-role", "reviewer", "-config", exampleConfig); r.code != 0 {
+		t.Fatalf("un approve con sugerencias menores es válido: %s", r.stdout)
+	}
+}
+
+// sq config show da a las skills los valores vigentes, sin secretos.
+func TestConfigShow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	body := "version: 1\nreview:\n  tech_lead: ana-lead\n  issue_keys: [TOK]\n  bot_token_env: SQ_BOT\npolicy:\n  max_changed_lines: 600\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SQ_BOT", "valor-que-no-debe-salir")
+	r := run(t, "", "config", "show", "-config", path)
+	var out struct {
+		Review struct {
+			Enabled        bool
+			TechLead       string
+			IssueKeys      []string
+			Orgs           []string
+			ServiceAccount bool
+		}
+		Policy struct{ MaxChangedLines int }
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != 0 {
+		t.Fatalf("code %d: %v: %s", r.code, err, r.stdout)
+	}
+	if out.Review.Enabled || out.Review.TechLead != "ana-lead" || len(out.Review.IssueKeys) != 1 || out.Review.Orgs == nil ||
+		!out.Review.ServiceAccount || out.Policy.MaxChangedLines != 600 {
+		t.Fatalf("config show = %s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "valor-que-no-debe-salir") || strings.Contains(r.stdout, "SQ_BOT") {
+		t.Fatalf("config show no debe mostrar la cuenta de servicio: %s", r.stdout)
+	}
+}
+
+// Cada comando tiene su ayuda: sus opciones, no la ayuda general entera.
+func TestHelpPerCommand(t *testing.T) {
+	for _, args := range [][]string{{"pr", "merge", "-h"}, {"help", "pr", "merge"}} {
+		r := run(t, "", args...)
+		if r.code != 0 || !strings.Contains(r.stdout, "-dry-run") || !strings.Contains(r.stdout, "sq pr merge") || strings.Contains(r.stdout, "sq task add") {
+			t.Fatalf("%v: code %d: %s", args, r.code, r.stdout)
+		}
+	}
+	for _, args := range [][]string{{"help", "task"}, {"task", "-h"}, {"task"}} {
+		r := run(t, "", args...)
+		if r.code != 0 || !strings.Contains(r.stdout, "sq task classify") || strings.Contains(r.stdout, "sq pr sync") {
+			t.Fatalf("%v: code %d: %s", args, r.code, r.stdout)
+		}
+	}
+	if r := run(t, "", "help"); r.code != 0 || !strings.Contains(r.stdout, "sq pr sync") || !strings.Contains(r.stdout, "sq task add") {
+		t.Fatalf("la ayuda general debe listar todo: %s", r.stdout)
+	}
+	if r := run(t, "", "help", "nada"); r.code != 2 || !strings.Contains(r.stderr, "sq help") {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	// Todos los comandos de la ayuda general responden a -h con sus opciones.
+	for line := range strings.SplitSeq(helpText, "\n") {
+		f := strings.Fields(line)
+		if len(f) < 2 || f[0] != "sq" || !strings.HasPrefix(line, "  sq ") {
+			continue
+		}
+		cmd := []string{f[1]}
+		switch f[1] {
+		case "version":
+			continue
+		case "doctor", "update", "trust", "delegate", "backup", "clean": // comandos de una sola palabra
+		default:
+			cmd = append(cmd, strings.Split(f[2], "|")[0])
+		}
+		if r := run(t, "", append(cmd, "-h")...); r.code != 0 || !strings.Contains(r.stdout, "Opciones:") {
+			t.Errorf("sq %s -h: code %d: %s%s", strings.Join(cmd, " "), r.code, r.stdout, r.stderr)
+		}
+	}
+}
+
+// Las plantillas viajan en el binario: quien no clonó el repo las saca de ahí.
+func TestTemplatesExport(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "plantillas")
+	r := run(t, "", "templates", "export", "-dir", dir)
+	if r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	for _, f := range []string{"github/pull_request_template.md", "github/workflows/pr-first-pass.yml", "t3/sq-barrido"} {
+		info, err := os.Stat(filepath.Join(dir, filepath.FromSlash(f)))
+		if err != nil {
+			t.Fatalf("falta %s: %v", f, err)
+		}
+		if f == "t3/sq-barrido" && info.Mode().Perm()&0o100 == 0 {
+			t.Fatalf("el script del barrido debe quedar ejecutable: %v", info.Mode())
+		}
+	}
+}
+
+// El tope de gasto cuenta también el hilo que orquesta la tarea, no solo los
+// agentes delegados; una marca de otra base no se le cobra a nadie.
+func TestBudgetCountsTheLeadThread(t *testing.T) {
+	dir := t.TempDir()
+	db, briefs := filepath.Join(dir, "sq.db"), filepath.Join(dir, "briefs")
+	cfg := filepath.Join(dir, "squadron.yaml")
+	if err := os.WriteFile(cfg, []byte("version: 1\npolicy:\n  task_budget_tokens: 1000\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sq := func(args ...string) cmdResult {
+		t.Helper()
+		return run(t, "", append(args, "-config", cfg, "-db", db)...)
+	}
+	r := run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-900", "-title", "Spike")
+	var added struct{ Task struct{ Thread string } }
+	if err := json.Unmarshal([]byte(r.stdout), &added); err != nil || !strings.HasPrefix(added.Task.Thread, "sq-task:AI-900@") {
+		t.Fatalf("task add debe imprimir la marca del hilo: %v: %s", err, r.stdout)
+	}
+	if r := sq("task", "classify", "-id", "1", "-type", "report", "-note", "spike"); r.code != 0 {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
+	}
+	triage := []string{"delegate", "-role", "linear-ops", "-task", "1", "-catalog", "../models/testdata/capabilities.json", "-brief-dir", briefs}
+	if r := sq(triage...); r.code != 0 || !strings.Contains(r.stdout, added.Task.Thread) {
+		t.Fatalf("delegate debe pasar e imprimir la marca: code %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+
+	logs := filepath.Join(os.Getenv("HOME"), ".claude", "projects", "hilo-lead")
+	t.Cleanup(func() { os.RemoveAll(logs) })
+	if err := os.MkdirAll(logs, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	thread := func(name, mark string) {
+		t.Helper()
+		log := `{"type":"user","timestamp":"2026-12-04T03:00:00.000Z","message":{"role":"user","content":"trabaja AI-900 con la squad"}}` + "\n" +
+			`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"{\"thread\": \"` + mark + `\"}"}]}}` + "\n" +
+			`{"type":"assistant","timestamp":"2026-12-04T03:01:00.000Z","message":{"id":"msg_lead","model":"claude-opus-5-5","usage":{"input_tokens":900,"cache_read_input_tokens":50000,"output_tokens":300}}}` + "\n"
+		if err := os.WriteFile(filepath.Join(logs, name), []byte(log), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// La marca de otra base (misma referencia, otro instante) no cuenta.
+	thread("ajeno.jsonl", "sq-task:AI-900@1000000000000")
+	if r := sq(triage...); r.code != 0 {
+		t.Fatalf("un hilo de otra base no gasta el presupuesto de esta tarea: %s", r.stderr)
+	}
+	thread("lead.jsonl", added.Task.Thread)
+	r = sq(triage...)
+	if r.code == 0 || !strings.Contains(r.stderr, "1200 tokens (tope 1000)") {
+		t.Fatalf("el hilo del tech lead debía agotar el tope; code %d: %s", r.code, r.stderr)
+	}
+	if r := sq("usage", "report", "-ref", "AI-900"); !strings.Contains(r.stdout, `"role": "tech-lead"`) {
+		t.Fatalf("el informe debe mostrar el consumo del tech lead: %s", r.stdout)
 	}
 }

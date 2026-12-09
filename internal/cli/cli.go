@@ -9,8 +9,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
@@ -33,9 +35,11 @@ Uso:
   sq version
   sq doctor                                  revisa la instalación y dice cómo arreglarla
   sq update [-check]                         instala la última versión publicada
-  sq config init [-teams TOK,SHA] [-tech-lead]
+  sq backup [-dir D] [-keep 14]              copia consistente de la base (decisiones, veredictos, lecciones)
+  sq clean [-older 720h] [-dry-run]          borra encargos y borradores de revisión viejos
+  sq config init [-teams TOK,SHA] [-reviewer LOGIN] [-tech-lead -orgs ORG]
                                              crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
-                                             -tech-lead enciende la revisión de PRs
+                                             -tech-lead enciende la revisión de PRs en esas organizaciones
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
@@ -47,9 +51,13 @@ Uso:
   sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | publish | merge | deploy | budget
   sq gate approve|reject -task N -gate G -quote "palabras del humano"
   sq gate status -task N
+  sq gate pending [-older 24h] [-brief]
   sq usage scan [-since 48h]                 lee el consumo de Claude y Codex
   sq usage report [-ref AI-611]
   sq trust                                   confianza y nivel sugerido por tipo
+  sq lessons add -role R -text T -quote "palabras del humano"   lo que la squad debe recordar
+  sq lessons list [-role R] [-all]
+  sq lessons retire -id N
   sq step add -task N -role R -provider P -model M -status ok|rejected|failed [-cost USD] [-duration 3m] [-summary TEXTO]
 
   sq roles list                              el escuadrón y sus instrucciones
@@ -57,15 +65,18 @@ Uso:
                                              encargo listo para delegate_task
   sq result check -role R [-input F|-]       valida la respuesta de un agente
   sq skills install [-claude-dir D] [-codex-dir D] [-only NOMBRE] [-force]
+  sq templates export [-dir D]               copia las plantillas (PR, workflow, barrido) a una carpeta
 
 Revisión de los PRs del equipo (solo el tech lead: review.enabled: true en su squadron.yaml):
   sq pr sync                                 trae los PRs que piden tu revisión y arma la cola
+  sq pr parts -task N [-lines L] [-dry-run]  reparte un PR grande en partes (lo aprueba el humano)
   sq pr show -task N [-refresh]              foto del PR, ronda y próximo paso
   sq pr verdict -assignment A [-input F|-]
                                              registra el veredicto de un encargo de revisión
   sq pr post -task N [-message F] [-dry-run] publica los cambios pedidos (o un comentario)
   sq pr merge -task N [-dry-run]             aprueba y hace squash and merge si las reglas lo permiten
   sq pr metrics [-since 720h]                cuánto te libera la squad
+  sq pr shadow [-ref owner/repo#N] [-reviewer LOGIN]   revisa en sombra un PR ya cerrado y compara con el humano
 
 Linear (solo lectura, con tu API key personal):
   sq linear issue -id AI-611 [-comments]     la tarea completa
@@ -87,21 +98,47 @@ func Run(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.
 func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr io.Writer, gh github.Runner) int {
 	a := app{stdin: stdin, stdout: stdout, gh: gh}
 	err := a.dispatch(ctx, args)
+	var help commandHelp
 	switch {
 	case err == nil:
+		return 0
+	case errors.As(err, &help):
+		fmt.Fprint(stdout, help.text())
 		return 0
 	case errors.Is(err, flag.ErrHelp):
 		fmt.Fprint(stdout, helpText)
 		return 0
 	case errors.Is(err, errUsage):
-		fmt.Fprintf(stderr, "sq: %v\n\n%s", err, helpText)
+		// El error y dónde está la ayuda; la ayuda entera (decenas de
+		// líneas) tapaba el mensaje.
+		fmt.Fprintf(stderr, "sq: %v\n%s\n", err, usageHint(args))
+		a.fail(err, true)
 		return 2
 	case errors.Is(err, errReported):
 		return 1 // la salida JSON ya explica el problema
 	default:
 		fmt.Fprintf(stderr, "sq: %v\n", err)
+		a.fail(err, false)
 		return 1
 	}
+}
+
+// fail deja el error también en la salida estándar como JSON: los agentes
+// leen stdout, y un fallo que solo va a stderr les llega como salida vacía.
+func (a app) fail(err error, usage bool) {
+	out := map[string]any{"ok": false, "error": err.Error()}
+	if usage {
+		out["usage"] = true
+	}
+	_ = a.print(out)
+}
+
+// usageHint dice cómo ver la ayuda del comando que falló.
+func usageHint(args []string) string {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") && args[0] != "help" && groupHelp(args[0]) != "" {
+		return "Ayuda: sq help " + args[0]
+	}
+	return "Ayuda: sq help"
 }
 
 type app struct {
@@ -114,6 +151,9 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 	if len(args) == 0 {
 		return flag.ErrHelp
 	}
+	if args[0] == "help" || isHelpFlag(args[0]) {
+		return a.help(ctx, args[1:])
+	}
 	cmd := args[0]
 	if len(args) > 1 && !strings.HasPrefix(args[1], "-") {
 		cmd += " " + args[1]
@@ -123,10 +163,10 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 	switch cmd {
 	case "version":
 		return a.print(map[string]string{"version": Version})
-	case "help", "-h", "--help":
-		return flag.ErrHelp
 	case "config validate":
 		return a.configValidate(rest)
+	case "config show":
+		return a.configShow(rest)
 	case "config init":
 		return a.configInit(rest)
 	case "doctor":
@@ -155,6 +195,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.gateDecide(ctx, rest, true)
 	case "gate reject":
 		return a.gateDecide(ctx, rest, false)
+	case "gate pending":
+		return a.gatePending(ctx, rest)
 	case "gate status":
 		return a.gateStatus(ctx, rest)
 	case "usage scan":
@@ -168,11 +210,25 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 	case "delegate":
 		return a.delegate(ctx, rest)
 	case "result check":
-		return a.resultCheck(rest)
+		return a.resultCheck(ctx, rest)
+	case "backup":
+		return a.backup(ctx, rest)
+	case "clean":
+		return a.clean(rest)
+	case "lessons add":
+		return a.lessonsAdd(ctx, rest)
+	case "lessons list":
+		return a.lessonsList(ctx, rest)
+	case "lessons retire":
+		return a.lessonsRetire(ctx, rest)
+	case "templates export":
+		return a.templatesExport(rest)
 	case "skills install":
 		return a.skillsInstall(rest)
 	case "pr sync":
 		return a.prSync(ctx, rest)
+	case "pr parts":
+		return a.prParts(ctx, rest)
 	case "pr show":
 		return a.prShow(ctx, rest)
 	case "pr verdict":
@@ -181,6 +237,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.prPost(ctx, rest)
 	case "pr merge":
 		return a.prMerge(ctx, rest)
+	case "pr shadow":
+		return a.prShadow(ctx, rest)
 	case "pr metrics":
 		return a.prMetrics(ctx, rest)
 	case "linear issue":
@@ -189,6 +247,10 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.linearMine(ctx, rest)
 	case "linear sweep":
 		return a.linearSweep(ctx, rest)
+	}
+	// sq task -h, sq pr --help: la ayuda del grupo.
+	if g := groupHelp(args[0]); g != "" && (len(rest) == 0 || isHelpFlag(rest[0])) {
+		return commandHelp{group: g}
 	}
 	return fmt.Errorf("%w: comando %q desconocido", errUsage, cmd)
 }
@@ -208,10 +270,74 @@ func flags(name string) *flag.FlagSet {
 	return fs
 }
 
+// commandHelp pide mostrar la ayuda de un comando (sus opciones) o de un
+// grupo de comandos (sus líneas de la ayuda general).
+type commandHelp struct {
+	fs    *flag.FlagSet
+	group string
+}
+
+func (h commandHelp) Error() string { return "ayuda" }
+
+func (h commandHelp) text() string {
+	if h.fs == nil {
+		return h.group
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "sq %s\n", h.fs.Name())
+	if g := groupHelp(h.fs.Name()); g != "" {
+		b.WriteString("\n" + g)
+	}
+	b.WriteString("\nOpciones:\n")
+	h.fs.SetOutput(&b)
+	h.fs.PrintDefaults()
+	h.fs.SetOutput(io.Discard)
+	return b.String()
+}
+
+func isHelpFlag(s string) bool { return s == "-h" || s == "-help" || s == "--help" }
+
+// groupHelp devuelve las líneas de la ayuda general que hablan de un comando
+// o de un grupo ("task", "pr merge"), con sus líneas de continuación.
+func groupHelp(prefix string) string {
+	var b strings.Builder
+	in := false
+	for line := range strings.SplitSeq(helpText, "\n") {
+		switch {
+		case strings.HasPrefix(line, "  sq "+prefix+" ") || strings.HasPrefix(line, "  sq "+prefix+"|") || line == "  sq "+prefix:
+			in = true
+		case strings.HasPrefix(line, "  sq ") || strings.TrimSpace(line) == "" || !strings.HasPrefix(line, "   "):
+			in = false
+		}
+		if in {
+			b.WriteString(line + "\n")
+		}
+	}
+	return b.String()
+}
+
+// help atiende "sq help [comando]": sin argumentos la ayuda general; con un
+// comando, sus opciones; con un grupo, sus comandos.
+func (a app) help(ctx context.Context, rest []string) error {
+	if len(rest) == 0 {
+		return flag.ErrHelp
+	}
+	if strings.HasPrefix(rest[0], "-") {
+		return flag.ErrHelp
+	}
+	topic := rest[:min(len(rest), 2)]
+	err := a.dispatch(ctx, append(slices.Clone(topic), "-h"))
+	var h commandHelp
+	if errors.As(err, &h) {
+		return err
+	}
+	return fmt.Errorf("%w: no hay ayuda para %q: corre sq help para ver los comandos", errUsage, strings.Join(topic, " "))
+}
+
 func parse(fs *flag.FlagSet, args []string) error {
 	if err := fs.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
-			return err
+			return commandHelp{fs: fs}
 		}
 		return fmt.Errorf("%w: %s: %v", errUsage, fs.Name(), err)
 	}
@@ -257,6 +383,47 @@ func openStore(ctx context.Context, path string) (*store.Store, error) {
 	return store.Open(ctx, path)
 }
 
+// configShow muestra los valores vigentes que las skills necesitan leer (a
+// quién pedir revisión, el tope de tamaño de un PR…) sin que tengan que
+// interpretar el YAML ni adivinar un valor de fábrica. Nunca muestra secretos:
+// de la cuenta de servicio solo dice si hay una configurada.
+func (a app) configShow(args []string) error {
+	fs := flags("config show")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	l, err := config.LoadLayered(squadron.DefaultConfig, *cfgPath)
+	if err != nil {
+		return err
+	}
+	list := func(v []string) []string {
+		if v == nil {
+			return []string{}
+		}
+		return v
+	}
+	types := map[string]any{}
+	for name, tt := range l.TaskTypes {
+		types[name] = map[string]any{"roles": tt.Roles, "autonomy": tt.Autonomy}
+	}
+	return a.print(map[string]any{
+		"sources": l.Sources,
+		"review": map[string]any{
+			"enabled": l.Review.Enabled, "mode": reviewMode(l.Config), "techLead": l.Review.TechLead,
+			"orgs": list(l.Review.Orgs), "repos": list(l.Review.Repos), "issueKeys": list(l.Review.IssueKeys),
+			"partLines": l.Review.PartSize(), "serviceAccount": l.Review.BotTokenEnv != "",
+		},
+		"policy": map[string]any{
+			"maxChangedLines": l.Policy.MaxChangedLines, "maxReviewRounds": l.Policy.MaxReviewRounds,
+			"taskBudgetTokens": l.Policy.TaskBudgetTokens, "taskBudgetUsd": l.Policy.TaskBudgetUSD,
+			"planApprovalSizes": list(l.Policy.PlanApprovalSizes),
+		},
+		"linear":    map[string]any{"teams": list(l.Linear.Teams), "sweepStates": list(l.Linear.SweepStates)},
+		"taskTypes": types,
+	})
+}
+
 func (a app) configValidate(args []string) error {
 	fs := flags("config validate")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
@@ -275,10 +442,12 @@ func (a app) configInit(args []string) error {
 	dest := fs.String("path", "", "dónde crear squadron.yaml; vacío = ~/.squadron/squadron.yaml")
 	teams := fs.String("teams", "", "claves de equipo de Linear de tu squad, separadas por coma (TOK,SHA)")
 	techLead := fs.Bool("tech-lead", false, "eres el tech lead de la squad: enciende la revisión de los PRs en los que te piden revisión")
+	orgs := fs.String("orgs", "", "con -tech-lead: organizaciones de GitHub cuyos PRs revisa la squad, separadas por coma")
+	reviewer := fs.String("reviewer", "", "usuario de GitHub del tech lead, a quien le pides revisión al abrir un PR")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead)
+	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead, splitList(*orgs), *reviewer)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
@@ -491,9 +660,37 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": spent.CostUSD,
+	delegations, err := s.Delegations(ctx, *id)
+	if err != nil {
+		return err
+	}
+	allPending, err := pendingForHuman(ctx, s, 0, false)
+	if err != nil {
+		return err
+	}
+	// Listas vacías como [] y no null: los agentes leen el JSON tal cual.
+	pending := []waiting{}
+	for _, p := range allPending {
+		if p.Task == t.ID {
+			pending = append(pending, p)
+		}
+	}
+	if delegations == nil {
+		delegations = []store.Delegation{}
+	}
+	over := c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)
+	if over == nil {
+		over = []string{}
+	}
+	if spent.Unpriced == nil {
+		spent.Unpriced = []string{}
+	}
+	// delegations y waitingOnHuman son lo que hace falta para retomar una
+	// tarea en un hilo nuevo: a quién se le encargó qué y qué espera respuesta.
+	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "delegations": delegations,
+		"waitingOnHuman": pending, "usage": tokens, "costUsd": spent.CostUSD,
 		"unpricedModels": spent.Unpriced, "tokens": spent.Tokens, "budgetGrants": spent.Grants,
-		"overBudget": c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)})
+		"overBudget": over})
 }
 
 // optionalConfig carga la configuración si existe. Los comandos que solo
@@ -563,6 +760,14 @@ func (a app) stepAdd(ctx context.Context, args []string) error {
 	}
 	if err := required(fs, "task", "role", "provider", "model", "status"); err != nil {
 		return err
+	}
+	// Un costo negativo o no numérico bajaría el gasto de la tarea y con él
+	// el tope de presupuesto.
+	if math.IsNaN(st.CostUSD) || math.IsInf(st.CostUSD, 0) || st.CostUSD < 0 {
+		return fmt.Errorf("%w: -cost debe ser un número de dólares mayor o igual a 0", errUsage)
+	}
+	if st.Duration < 0 {
+		return fmt.Errorf("%w: -duration no puede ser negativa", errUsage)
 	}
 	s, err := openStore(ctx, *dbPath)
 	if err != nil {

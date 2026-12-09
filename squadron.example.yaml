@@ -29,14 +29,16 @@ profiles:
     - codex/gpt-6.2-astra@low
 
 # Instancias de T3 que se prueban primero cuando un perfil nombra un driver:
-# el hub de Evaluar antes que la cuenta personal. Si no tienes el hub, no
-# pasa nada: esas instancias no están en tu T3 y se usa la siguiente.
+# las cuentas compartidas de tu organización (un "hub") antes que la cuenta
+# personal. Si tu T3 no tiene instancias con estos nombres, no pasa nada: se
+# usa la siguiente. Si tu hub se llama distinto, pon aquí sus nombres.
 # Para la revisión cruzada, la cuenta personal y el hub de un proveedor son
 # la misma familia: Codex nunca revisa lo que escribió Codex desde otra cuenta.
 prefer_providers: [claudeHub, codexHub]
 
 # Herramientas de cada instancia de T3. Un rol con `requires` solo corre en
-# una instancia que las tenga. Linear está conectado en tu Codex personal.
+# una instancia que las tenga. Aquí se asume Linear conectado en tu Codex personal; si lo
+# tienes en otra instancia, cámbialo (sq doctor -catalog F avisa si no calza).
 provider_tools:
   codex: [linear]
 
@@ -68,6 +70,8 @@ roles:
     profile: reasoning-high
     kind: review
     cross_provider: true
+    # sq lo manda a una familia que no escribió el plan que critica.
+    checks: [planner, architect]
 
   linear-ops:
     description: Enlace con Linear - lee tareas y publica comentarios y cambios de estado que pide el tech lead.
@@ -172,11 +176,11 @@ task_types:
     autonomy: 0
   bug:
     description: Corregir un error reportado; primero se reproduce y se encuentra la causa.
-    roles: [bug-triage, planner, developer, test-engineer, reviewer, security, browser-qa, documenter, release-manager, post-deploy-watcher]
+    roles: [bug-triage, planner, critic, developer, test-engineer, reviewer, security, browser-qa, documenter, release-manager, post-deploy-watcher]
     autonomy: 0
   config:
     description: Configuración, infraestructura, permisos o despliegues sin lógica nueva.
-    roles: [planner, developer, reviewer, security, release-manager, post-deploy-watcher]
+    roles: [planner, developer, test-engineer, reviewer, security, documenter, release-manager, post-deploy-watcher]
     autonomy: 0
   review:
     description: Revisar el PR de un colaborador del equipo.
@@ -195,12 +199,16 @@ policy:
     - ".env*"
     - "**/secrets/**"
     - ".github/workflows/**"
+  # Las rutas sensibles de tu stack van aquí: se suman a las de arriba. Si
+  # escribes sensitive_paths en tu archivo, reemplazas la lista entera y
+  # pierdes las de fábrica (sq doctor te avisa).
+  extra_sensitive_paths: []
   max_changed_lines: 800
   # Tope de tokens nuevos por tarea, sumando todos sus agentes: entrada sin
   # caché más salida (la lectura de caché no cuenta). sq delegate lee los
   # registros de los agentes y no delega más si la tarea lo pasó: hace falta
   # que el humano apruebe la compuerta budget, y cada aprobación suma otro
-  # tope. Como referencia, un spike grande (AI-611) gastó ~1 M.
+  # tope. Como referencia, un spike grande gastó ~1 M.
   task_budget_tokens: 2000000
   # Tope en dólares: solo cuenta los modelos con precio en pricing.
   task_budget_usd: 5
@@ -216,13 +224,23 @@ review:
   # pida revisión. El tech lead la enciende en su squadron.yaml con
   # enabled: true (o `sq config init -tech-lead`).
   enabled: false
+  # Organizaciones o usuarios de GitHub (orgs) y repos sueltos owner/nombre
+  # (repos) cuyos PRs revisa la squad. Un PR de fuera no entra a la cola
+  # aunque te pidan revisión. Vacíos = sin límite; sq doctor lo avisa.
+  orgs: []
+  repos: []
   # calibration: cada revisión que la squad quiere publicar te llega primero a
   # ti (compuerta publish) y se publica solo el texto que apruebes. Pásalo a
   # publish cuando `sq trust` muestre que coincides con la squad.
   mode: calibration
-  # Prefijos de Linear para encontrar la tarea en el título, la rama o la
-  # descripción del PR. Vacío = cualquier ABC-123 en mayúsculas.
-  issue_keys: [AI, TOK, SHA]
+  # Prefijos de Linear de tu squad (AI, TOK…) para encontrar la tarea en el
+  # título, la rama o la descripción del PR. Vacío = cualquier ABC-123 en
+  # mayúsculas; con tus prefijos también la encuentra en ramas en minúsculas
+  # (feature/tok-12-x) y no confunde otros textos con una tarea.
+  issue_keys: []
+  # Usuario de GitHub del tech lead: a quién le piden revisión los devs de la
+  # squad. Lo usa la skill preparar-pr al abrir el PR.
+  tech_lead: ""
   # Un repo sin checks de CI no se mergea sin ti.
   allow_no_checks: false
   # Variable de entorno con el token de una cuenta de servicio para publicar
@@ -231,6 +249,11 @@ review:
   # aprobación saldría a tu nombre aunque el nivel de autonomía sea 2.
   bot_token_env: ""
   max_comments: 25
+  # Un PR que pasa policy.max_changed_lines no se revisa de una sola vez: tú
+  # decides si se pide dividirlo o si se revisa por partes (sq pr parts).
+  # Cada parte lleva como mucho estas líneas cambiadas y la leen dos
+  # revisores, así que un PR de 15 000 líneas son unas 10 partes y 20 encargos.
+  part_lines: 1500
 
 # Lectura directa de Linear (sq linear issue | mine | sweep) con tu API key
 # personal. La key va en la variable api_key_env o en ~/.squadron/linear.key

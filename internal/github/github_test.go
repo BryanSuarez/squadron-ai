@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 // fake responde según el subcomando de gh y guarda cada llamada.
@@ -124,11 +126,12 @@ func TestPostReviewFallsBackWithoutInlineComments(t *testing.T) {
 	if !slices.Contains(f.calls[0].env, "GH_TOKEN=bot") {
 		t.Fatalf("env = %v", f.calls[0].env)
 	}
-	// …y la aprobación con la del humano, atada al commit revisado.
+	// …y la aprobación y el merge también, atados al commit revisado: con
+	// cuenta de servicio nada sale a nombre del humano.
 	if err := c.Approve(context.Background(), "acme/app", 7, "abc", "ok"); err != nil {
 		t.Fatal(err)
 	}
-	if env := f.calls[2].env; len(env) != 0 {
+	if env := f.calls[2].env; !slices.Contains(env, "GH_TOKEN=bot") {
 		t.Fatalf("approve con env %v", env)
 	}
 	if !strings.Contains(f.calls[2].stdin, `"commit_id":"abc"`) || !strings.Contains(f.calls[2].stdin, `"event":"APPROVE"`) {
@@ -155,13 +158,63 @@ func TestPostReviewDoesNotRetryUncertainErrors(t *testing.T) {
 
 func TestParseFiles(t *testing.T) {
 	out := "f\tsrc/a.ts\nf\tdocs/mi archivo.md\nf\tsrc/new.sql\np\tdb/migrations/001.sql\n"
-	files, complete := parseFiles(out, 3)
+	files, _, complete := parseFiles(out, 3)
 	want := []string{"src/a.ts", "docs/mi archivo.md", "src/new.sql", "db/migrations/001.sql"}
 	if !slices.Equal(files, want) || !complete {
 		t.Fatalf("files = %q, complete = %v", files, complete)
 	}
 	// GitHub dice que cambiaron 5 y solo listó 3: la política no los vio todos.
-	if _, complete := parseFiles(out, 5); complete {
+	if _, _, complete := parseFiles(out, 5); complete {
 		t.Fatal("una lista corta debió marcarse incompleta")
+	}
+	// Con las líneas cambiadas de cada archivo; la ruta de origen de un
+	// renombre no es un archivo del PR.
+	out = "f\t120\tsrc/a.ts\nf\t7\tdocs/mi archivo.md\nf\t0\tsrc/new.sql\np\tdb/migrations/001.sql\n"
+	files, lines, complete := parseFiles(out, 3)
+	if !slices.Equal(files, want) || !complete {
+		t.Fatalf("files = %q, complete = %v", files, complete)
+	}
+	if len(lines) != 3 || lines["src/a.ts"] != 120 || lines["docs/mi archivo.md"] != 7 {
+		t.Fatalf("lines = %v", lines)
+	}
+}
+
+// Un gh colgado no deja colgado a sq: se corta al pasar el tope.
+func TestCLIGivesUpOnAHungGH(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "gh"), []byte("#!/bin/sh\nexec sleep 30\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", dir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	old := Timeout
+	Timeout = 200 * time.Millisecond
+	defer func() { Timeout = old }()
+	start := time.Now()
+	_, err := CLI(context.Background(), nil, nil, "pr", "view", "1")
+	if err == nil || !strings.Contains(err.Error(), "sin respuesta") {
+		t.Fatalf("err = %v", err)
+	}
+	if took := time.Since(start); took > 10*time.Second {
+		t.Fatalf("tardó %s en rendirse", took)
+	}
+}
+
+// Una revisión más larga que el tope de GitHub se recorta y lo dice, en vez
+// de fallar con 422 y no publicar nada.
+func TestClampBody(t *testing.T) {
+	short := "todo bien"
+	if got := ClampBody(short); got != short {
+		t.Fatalf("un texto corto no se toca: %q", got)
+	}
+	long := strings.Repeat("- ⚠️ hallazgo en `src/app.ts:10` falta validar la entrada\n", 3000)
+	got := ClampBody(long)
+	if n := len([]rune(got)); n > MaxBody {
+		t.Fatalf("quedó en %d caracteres, tope %d", n, MaxBody)
+	}
+	if !strings.Contains(got, "Texto recortado") || !strings.Contains(got, "sq pr show") {
+		t.Fatalf("debe decir que se recortó y dónde está el resto: …%s", got[len(got)-200:])
+	}
+	if strings.Contains(got, "falta validar la entrada\n\n…") == false {
+		t.Fatalf("debe cortar en un fin de línea: …%q", got[len(got)-260:])
 	}
 }

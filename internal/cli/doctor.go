@@ -6,20 +6,27 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"os/exec"
 	"path"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	squadron "github.com/BryanSuarez/squadron-ai"
 	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/models"
+	"github.com/BryanSuarez/squadron-ai/internal/store"
 )
 
-// releaseRepo es donde se publican las versiones de sq.
-const releaseRepo = "BryanSuarez/squadron-ai"
+// releaseRepo es donde se publican las versiones de sq. Un fork lo cambia al
+// compilar (-ldflags "-X .../internal/cli.releaseRepo=owner/repo"), nunca en
+// la configuración: de ahí sale el binario que sq update instala y el
+// workflow cuya atestación exige.
+var releaseRepo = "BryanSuarez/squadron-ai"
 
 // Check es una verificación de sq doctor.
 type Check struct {
@@ -44,6 +51,7 @@ func (a app) doctor(ctx context.Context, args []string) error {
 	home, _ := os.UserHomeDir()
 	claudeDir := flagSet.String("claude-dir", filepath.Join(home, ".claude", "skills"), "skills de Claude")
 	codexDir := flagSet.String("codex-dir", filepath.Join(home, ".codex", "skills"), "skills de Codex")
+	catalogPath := flagSet.String("catalog", "", "JSON de orchestrator_capabilities de T3 Code: revisa que la squad pueda delegar; - = stdin")
 	if err := parse(flagSet, args); err != nil {
 		return err
 	}
@@ -51,7 +59,7 @@ func (a app) doctor(ctx context.Context, args []string) error {
 		pathCheck(),
 		a.ghCheck(ctx),
 		configCheck(*cfgPath),
-		dbCheck(*dbPath),
+		dbCheck(ctx, *dbPath),
 		reviewCheck(*cfgPath),
 		linearCheck(*cfgPath),
 		skillsCheck("Claude", *claudeDir),
@@ -59,6 +67,9 @@ func (a app) doctor(ctx context.Context, args []string) error {
 		toolCheck("claude", "Claude Code", "instala Claude Code: https://claude.com/claude-code"),
 		toolCheck("codex", "Codex", "instala Codex: npm install -g @openai/codex"),
 		a.releaseCheck(ctx),
+	}
+	if *catalogPath != "" {
+		checks = append(checks, a.catalogCheck(*cfgPath, *catalogPath))
 	}
 	ok := true
 	for _, c := range checks {
@@ -130,6 +141,22 @@ func configCheck(path string) Check {
 	if err != nil {
 		return c // LoadLayered acaba de leerlo: si ahora falla, lo dirá el próximo comando
 	}
+	// Una lista propia reemplaza a la de fábrica: quien escribe
+	// sensitive_paths para agregar una ruta deja de proteger las demás.
+	if base, err := config.Parse(squadron.DefaultConfig); err == nil {
+		var dropped []string
+		for _, p := range base.Policy.SensitivePaths {
+			if !slices.Contains(l.Policy.SensitivePaths, p) {
+				dropped = append(dropped, p)
+			}
+		}
+		if len(dropped) > 0 {
+			c.Status = checkWarn
+			c.Detail += "; tu policy.sensitive_paths quita rutas sensibles de fábrica: " + shortList(dropped, 6)
+			c.Fix = "en " + user + " pasa tus rutas a policy.extra_sensitive_paths (se suman) y borra policy.sensitive_paths, salvo que quieras dejar de proteger esas"
+			return c
+		}
+	}
 	repeated, err := config.Redundant(squadron.DefaultConfig, data)
 	if err != nil || len(repeated) == 0 {
 		return c
@@ -151,8 +178,13 @@ func reviewCheck(cfgPath string) Check {
 		c.Status, c.Detail = checkWarn, "sin configuración válida no se puede revisar"
 	case !cfg.Review.Enabled:
 		c.Detail = "apagada: esta instalación no revisa PRs; la revisión la detona el tech lead de la squad cuando le piden revisión (review.enabled: true solo en su squadron.yaml)"
+	case !cfg.Review.Scoped():
+		c.Status = checkWarn
+		c.Detail = "encendida en modo " + reviewMode(cfg) + ", sin límite de organizaciones: cualquier PR que te pida revisión, de cualquier repo, entra a la cola"
+		c.Fix = "pon review.orgs (o review.repos) en tu squadron.yaml con las organizaciones de tu equipo"
 	default:
-		c.Detail = "encendida en modo " + reviewMode(cfg) + ": revisa los PRs en los que te piden revisión"
+		scope := append(slices.Clone(cfg.Review.Orgs), cfg.Review.Repos...)
+		c.Detail = "encendida en modo " + reviewMode(cfg) + ": revisa los PRs que te piden revisar en " + shortList(scope, 6)
 	}
 	return c
 }
@@ -164,7 +196,7 @@ func shortList(names []string, n int) string {
 	return fmt.Sprintf("%s y %d más", strings.Join(names[:n], ", "), len(names)-n)
 }
 
-func dbCheck(path string) Check {
+func dbCheck(ctx context.Context, path string) Check {
 	c := Check{Name: "db"}
 	if path == "" {
 		home, err := config.Home()
@@ -189,6 +221,11 @@ func dbCheck(path string) Check {
 	f.Close()
 	if err != nil {
 		c.Status, c.Detail = checkError, err.Error()
+		return c
+	}
+	if err := store.Health(ctx, path); err != nil {
+		c.Status, c.Detail = checkError, path+": "+err.Error()
+		c.Fix = "si es de una versión más nueva, sq update; si está dañada, restaura una copia o muévela a otro nombre para empezar una nueva"
 		return c
 	}
 	c.Status, c.Detail = checkOK, fmt.Sprintf("%s (%d KB)", path, info.Size()/1024)
@@ -321,4 +358,85 @@ func olderThan(current, latest string) (older, known bool) {
 func firstLine(s string) string {
 	s, _, _ = strings.Cut(strings.TrimSpace(s), "\n")
 	return s
+}
+
+// catalogCheck revisa, con el catálogo de T3 Code a la vista, que la squad
+// pueda trabajar: que haya dos familias de proveedor (la revisión cruzada no
+// cierra con una sola) y que cada rol tenga un modelo donde correr. Sin esto,
+// el primer aviso llega a mitad de una tarea, cuando sq delegate se niega.
+func (a app) catalogCheck(cfgPath, catalogPath string) Check {
+	c := Check{Name: "catalog"}
+	cfg, err := loadConfig(cfgPath)
+	if err != nil {
+		c.Status, c.Detail = checkWarn, "no se revisó: la configuración no carga"
+		return c
+	}
+	data, err := readInput(a.stdin, catalogPath)
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		return c
+	}
+	cat, err := models.ParseCatalog(data)
+	if err != nil {
+		c.Status, c.Detail = checkError, err.Error()
+		c.Fix = "guarda en un archivo la respuesta completa de orchestrator_capabilities de T3 Code"
+		return c
+	}
+	var families, instances []string
+	for _, p := range cat.Providers {
+		if !p.CanRunChildTask {
+			continue
+		}
+		instances = append(instances, p.ID)
+		if f := cat.Family(p.ID); !slices.Contains(families, f) {
+			families = append(families, f)
+		}
+	}
+	slices.Sort(families)
+	if len(families) == 0 {
+		c.Status, c.Detail = checkError, "ningún proveedor del catálogo puede correr agentes"
+		c.Fix = "conecta Claude Code y Codex en T3 Code"
+		return c
+	}
+	var unresolved, single []string
+	firstWhy := ""
+	for _, name := range slices.Sorted(maps.Keys(cfg.Roles)) {
+		r, candidates, _ := cfg.Role(name)
+		res, err := cat.Resolve(candidates, cfg.Constraints(r, nil, ""))
+		if err != nil {
+			if firstWhy == "" && len(res.Skipped) > 0 {
+				firstWhy = fmt.Sprintf(" (p. ej. %s: %s)", name, res.Skipped[0].Reason)
+			}
+			unresolved = append(unresolved, name)
+			continue
+		}
+		// Un rol de revisión cruzada necesita poder salir de otra familia.
+		if r.CrossProvider {
+			if _, err := cat.Resolve(candidates, cfg.Constraints(r, []string{res.Family}, "")); err != nil {
+				single = append(single, fmt.Sprintf("%s (solo %s)", name, res.Family))
+			}
+		}
+	}
+	detail := fmt.Sprintf("%d familias de proveedor (%s); %d de %d roles tienen modelo",
+		len(families), strings.Join(families, ", "), len(cfg.Roles)-len(unresolved), len(cfg.Roles))
+	var problems []string
+	if len(unresolved) > 0 {
+		problems = append(problems, "sin dónde correr: "+shortList(unresolved, 6)+firstWhy)
+	}
+	if len(single) > 0 {
+		problems = append(problems, "no pueden revisar a su propia familia: "+shortList(single, 6))
+	}
+	switch {
+	case len(families) < 2:
+		c.Status = checkError
+		c.Detail = detail + "; la revisión cruzada exige dos familias"
+		c.Fix = "conecta el otro proveedor (Claude Code o Codex) en T3 Code"
+	case len(problems) > 0:
+		c.Status = checkWarn
+		c.Detail = detail + "; " + strings.Join(problems, "; ")
+		c.Fix = "ajusta profiles (modelos que sí tienes) o provider_tools (qué instancia tiene cada herramienta) en ~/.squadron/squadron.yaml; instancias de tu T3: " + strings.Join(instances, ", ")
+	default:
+		c.Status, c.Detail = checkOK, detail
+	}
+	return c
 }

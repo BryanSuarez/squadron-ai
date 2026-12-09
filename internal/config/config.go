@@ -12,6 +12,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"slices"
+	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -63,6 +64,13 @@ type Review struct {
 	// instalación de un dev queda apagada y `sq pr` no revisa nada, aunque un
 	// compañero le pida revisión.
 	Enabled bool `yaml:"enabled"`
+	// Orgs y Repos limitan qué PRs revisa la squad: organizaciones o usuarios
+	// dueños (Orgs) y repos completos owner/nombre (Repos). Un PR de fuera no
+	// entra a la cola aunque pidan revisión. Los dos vacíos = sin límite, y
+	// sq doctor lo avisa: cualquiera que te pida revisión en cualquier repo
+	// pondría a la squad a leer su PR.
+	Orgs  []string `yaml:"orgs"`
+	Repos []string `yaml:"repos"`
 	// Mode: calibration (por defecto) pide al humano aprobar cada revisión
 	// antes de publicarla en GitHub; publish la publica directo.
 	Mode string `yaml:"mode"`
@@ -74,11 +82,18 @@ type Review struct {
 	// defecto no: sin CI nadie verificó que el PR compile y pase las pruebas.
 	AllowNoChecks bool `yaml:"allow_no_checks"`
 	// BotTokenEnv es la variable de entorno con el token de una cuenta de
-	// servicio para publicar las revisiones. Vacío = la cuenta de gh del
-	// humano. La aprobación y el merge siempre van con la cuenta del humano.
+	// servicio: con ella se publican las revisiones, se aprueba y se mergea.
+	// Vacío = la cuenta de gh del humano, y entonces el merge siempre pide su
+	// autorización.
 	BotTokenEnv string `yaml:"bot_token_env"`
 	// MaxComments es el tope de comentarios por línea en una revisión.
 	MaxComments int `yaml:"max_comments"`
+	// TechLead es el usuario de GitHub del tech lead de la squad: a quién le
+	// piden revisión los devs al abrir un PR.
+	TechLead string `yaml:"tech_lead"`
+	// PartLines es cuántas líneas cambiadas lleva, como mucho, cada parte
+	// cuando un PR grande se revisa por partes (sq pr parts).
+	PartLines int `yaml:"part_lines"`
 }
 
 const (
@@ -87,7 +102,34 @@ const (
 )
 
 // Calibrating indica si cada revisión pasa por el humano antes de publicarse.
+// OwnerRe reconoce una organización o un usuario de GitHub.
+var OwnerRe = regexp.MustCompile(`^[A-Za-z0-9](?:[A-Za-z0-9-]{0,38})$`)
+
+var repoNameRe = regexp.MustCompile(`^[A-Za-z0-9._-]{1,100}$`)
+
 func (r Review) Calibrating() bool { return r.Mode != ReviewPublish }
+
+// Scoped indica si la revisión está limitada a organizaciones o repos.
+func (r Review) Scoped() bool { return len(r.Orgs) > 0 || len(r.Repos) > 0 }
+
+// InScope indica si la squad revisa los PRs de un repo (owner/nombre).
+// GitHub no distingue mayúsculas en dueños ni en repos.
+func (r Review) InScope(repo string) bool {
+	if !r.Scoped() {
+		return true
+	}
+	owner, _, _ := strings.Cut(repo, "/")
+	return slices.ContainsFunc(r.Orgs, func(o string) bool { return strings.EqualFold(o, owner) }) ||
+		slices.ContainsFunc(r.Repos, func(x string) bool { return strings.EqualFold(x, repo) })
+}
+
+// PartSize devuelve el tope de líneas de cada parte de un PR grande.
+func (r Review) PartSize() int {
+	if r.PartLines > 0 {
+		return r.PartLines
+	}
+	return 1500
+}
 
 // CommentLimit devuelve el tope de comentarios por línea.
 func (r Review) CommentLimit() int {
@@ -233,8 +275,25 @@ func (c *Config) Validate() error {
 			errs = append(errs, fmt.Errorf("review.issue_keys: %q no es un prefijo de Linear (AI, TOK…)", k))
 		}
 	}
+	if c.Review.TechLead != "" && !OwnerRe.MatchString(c.Review.TechLead) {
+		errs = append(errs, fmt.Errorf("review.tech_lead %q no es un usuario de GitHub", c.Review.TechLead))
+	}
+	if c.Review.PartLines < 0 {
+		errs = append(errs, errors.New("review.part_lines no puede ser negativo"))
+	}
 	if c.Review.MaxComments < 0 {
 		errs = append(errs, errors.New("review.max_comments no puede ser negativo"))
+	}
+	for _, o := range c.Review.Orgs {
+		if !OwnerRe.MatchString(o) {
+			errs = append(errs, fmt.Errorf("review.orgs: %q no es una organización ni un usuario de GitHub", o))
+		}
+	}
+	for _, r := range c.Review.Repos {
+		owner, name, ok := strings.Cut(r, "/")
+		if !ok || !OwnerRe.MatchString(owner) || !repoNameRe.MatchString(name) {
+			errs = append(errs, fmt.Errorf("review.repos: %q no tiene la forma owner/nombre", r))
+		}
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.Pricing)) {
 		if err := c.Pricing[name].Validate(); err != nil {
@@ -297,22 +356,25 @@ func Home() (string, error) {
 // ErrNoConfig indica que no hay squadron.yaml del usuario.
 var ErrNoConfig = errors.New("sin archivo de configuración")
 
-// Find busca squadron.yaml en la carpeta actual y luego en ~/.squadron.
+// Find busca el squadron.yaml del usuario en ~/.squadron. No mira la carpeta
+// actual: sq corre dentro de los repos en los que trabaja la squad, y un
+// squadron.yaml ahí podría encender la revisión, subir la autonomía o vaciar
+// las rutas sensibles sin que el humano lo sepa. Otro archivo solo se usa si
+// se pide con -config.
 func Find() (string, error) {
-	candidates := []string{"squadron.yaml"}
-	if home, err := Home(); err == nil {
-		candidates = append(candidates, filepath.Join(home, "squadron.yaml"))
+	home, err := Home()
+	if err != nil {
+		return "", err
 	}
-	for _, p := range candidates {
-		// Lstat y no Stat: un enlace roto o un archivo sin permisos se
-		// reporta al leerlo, no se confunde con que no exista.
-		_, err := os.Lstat(p)
-		if err == nil {
-			return p, nil
-		}
-		if !errors.Is(err, fs.ErrNotExist) {
-			return "", err
-		}
+	p := filepath.Join(home, "squadron.yaml")
+	// Lstat y no Stat: un enlace roto o un archivo sin permisos se reporta
+	// al leerlo, no se confunde con que no exista.
+	_, err = os.Lstat(p)
+	if err == nil {
+		return p, nil
 	}
-	return "", fmt.Errorf("no encontré squadron.yaml en %v: %w", candidates, ErrNoConfig)
+	if !errors.Is(err, fs.ErrNotExist) {
+		return "", err
+	}
+	return "", fmt.Errorf("no encontré %s: %w", p, ErrNoConfig)
 }

@@ -36,17 +36,35 @@ del workflow de release del repo, no se extrae nada.
 Codex y versión) y dice cómo arreglar lo que falte. Lo típico la primera vez:
 
 ```sh
-echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc   # y abre otra terminal
-sq config init -teams AI   # tu squadron.yaml, con las claves de equipo de Linear de tu squad
+# Si `sq` no se encuentra, agrega ~/.local/bin al PATH de tu shell y abre otra terminal:
+#   zsh (macOS):   echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.zshrc
+#   bash (Linux):  echo 'export PATH="$HOME/.local/bin:$PATH"' >> ~/.bashrc
+sq config init -teams AI   # tu squadron.yaml; cambia AI por las claves de equipo de Linear de tu squad
 sq skills install     # skills en ~/.claude/skills y ~/.codex/skills
 sq doctor             # → "ok": true
 ```
 
 Si eres el tech lead de la squad, crea tu archivo con
-`sq config init -teams AI -tech-lead`: enciende la revisión de PRs, que en
-la máquina de cada dev viene apagada (sección 2).
+`sq config init -teams AI -tech-lead -orgs tu-org`: enciende la revisión de
+PRs, que en la máquina de cada dev viene apagada (sección 2), y la limita a
+los repos de tu organización de GitHub. Los devs de tu squad agregan
+`-reviewer tu-usuario` a su `sq config init`: así `preparar-pr` sabe a quién
+pedirle la revisión.
 
 Reinicia Claude Code, Codex y T3 Code para que vean las skills nuevas.
+
+Para comprobar que tu T3 Code puede delegar, pídele a tu agente en T3 que
+guarde en un archivo la respuesta de `orchestrator_capabilities` y corre
+`sq doctor -catalog ese-archivo.json`: dice si tienes las dos familias de
+proveedor que exige la revisión cruzada y si cada rol tiene un modelo donde
+correr. Sin esto, el primer aviso llega a mitad de una tarea.
+
+`sq help` lista todo; `sq help pr` o `sq pr merge -h` muestran un grupo o un
+comando con sus opciones.
+
+`sq` lee tu configuración solo de `~/.squadron/squadron.yaml` (u otro archivo
+si lo pides con `-config`). Un `squadron.yaml` dentro de un repo no cuenta:
+así ningún repo cambia tus reglas.
 
 Tu `squadron.yaml` guarda solo lo que cambias. Lo demás (roles, modelos,
 política, los prefijos de Linear del equipo y el modo calibración) viene
@@ -54,8 +72,9 @@ dentro de `sq`. Tu estado queda en `~/.squadron/squadron.db`, solo en tu
 máquina. Si copiaste el ejemplo entero, `sq doctor` te avisa qué claves
 sobran: repetidas, no te llegan los cambios de las versiones nuevas.
 
-Si tienes el hub de Evaluar en T3 (`claudeHub`, `codexHub`), la squad lo usa
-primero; si no, usa tu cuenta personal. No hace falta configurarlo.
+Si tu T3 tiene cuentas compartidas de tu organización con los nombres
+`claudeHub` y `codexHub`, la squad las usa primero; si no, usa tu cuenta
+personal. Si tu hub se llama distinto, pon sus nombres en `prefer_providers`.
 
 ### Para otra squad
 
@@ -65,7 +84,10 @@ primero; si no, usa tu cuenta personal. No hace falta configurarlo.
 | Qué | Dónde |
 |---|---|
 | Claves de equipo de Linear (`TOK-123`) | `sq config init -teams TOK` (o `review.issue_keys` y `linear.teams`) |
-| Quién revisa los PRs | Solo el tech lead: `sq config init -teams TOK -tech-lead` (o `review.enabled: true` en su archivo) |
+| Quién revisa los PRs y dónde | Solo el tech lead, en sus organizaciones: `sq config init -teams TOK -tech-lead -orgs tu-org` (o `review.enabled`, `review.orgs` y `review.repos` en su archivo) |
+| A quién le piden revisión los devs | `sq config init -reviewer usuario-del-tech-lead` (o `review.tech_lead`) |
+| Tamaño de cada parte al repartir un PR grande | `review.part_lines` (1500 líneas por defecto) |
+| Rutas sensibles de tu stack | `policy.extra_sensitive_paths`: se suman a las de fábrica. `policy.sensitive_paths` reemplaza la lista entera |
 | Dónde está conectado Linear | `provider_tools` (por defecto, en tu Codex personal) |
 | Instancias a preferir (hub propio) | `prefer_providers` |
 | Instrucciones de un rol | `~/.squadron/roles/<rol>.md`, sin recompilar |
@@ -81,7 +103,22 @@ sq update             # baja la última versión, verifica checksum y atestació
 ```
 
 `sq doctor` te avisa cuando hay una versión nueva. La actualización no toca
-tu configuración ni tu base.
+tu configuración. Si la versión nueva cambia el formato de la base, antes
+deja una copia de cómo estaba, al lado (`squadron.db.antes-de-vN`).
+
+### Respaldo y limpieza
+
+```sh
+sq backup             # copia de la base en ~/.squadron/backups (conserva las últimas 14)
+sq clean -dry-run     # qué encargos y borradores de más de 30 días se borrarían
+sq clean
+```
+
+La base guarda tus decisiones, los veredictos y las lecciones: no se
+reconstruye desde GitHub ni desde Linear. `sq backup` funciona aunque haya
+otros `sq` trabajando; ponlo en un `cron` diario si la usas todos los días.
+`sq clean` solo borra los `.md` viejos de `~/.squadron/briefs` y
+`~/.squadron/reviews`: nunca la base, la configuración ni tus credenciales.
 
 ### Desde el código (si vas a modificar `sq`)
 
@@ -152,11 +189,24 @@ tarea, te confirma qué entendió y delega a especialistas según el tipo:
 | `config` | permisos, infra | Igual que code, siempre con revisión de seguridad |
 
 Tú decides en las compuertas: entendimiento, plan, entrega y despliegue. `sq`
-bloquea cualquier paso que se las salte. Un spike no puede terminar en código.
+no entrega un encargo que se las salte: nadie trabaja sin el entendimiento
+aprobado, nadie escribe código sin el plan y `release-manager` no despliega
+sin tu aprobación. La entrega la exige `sq task move` al pasar la tarea a
+`pr_open` o `done`. Un spike no puede terminar en código.
 
-Cada tarea tiene un tope de gasto (2 M de tokens por defecto). Si la squad lo
-pasa, se detiene y te pregunta si sigue: cada vez que lo apruebas, suma otro
-tope.
+Cada tarea tiene un tope de gasto (2 M de tokens por defecto). Cuenta lo que
+gastan los especialistas y también el hilo que orquesta la tarea. Si la squad
+lo pasa, se detiene y te pregunta si sigue: cada vez que lo apruebas, suma
+otro tope.
+
+`sq gate pending` muestra todo lo que espera tu decisión, de lo más viejo a
+lo más nuevo: propuestas de entendimiento, planes, entregas, publicaciones y
+ampliaciones de presupuesto.
+
+Cuando corriges a la squad, que no se pierda en el chat: dile «guárdalo como
+lección» y queda con tus palabras (`sq lessons add`). Desde ahí viaja en cada
+encargo de ese rol. `sq lessons list` las muestra y `sq lessons retire` quita
+la que ya no aplica.
 
 Estado honesto: los informes y la revisión de PRs están probados con casos
 reales. El flujo completo de Linear a PR para código funciona en modo copiloto
@@ -171,7 +221,7 @@ un agente:
 # Crea la key en Linear: Settings → Security & access → Personal API keys.
 # Pégala tú en el archivo; no se la pases a nadie, tampoco a la IA.
 touch ~/.squadron/linear.key && chmod 600 ~/.squadron/linear.key
-open -e ~/.squadron/linear.key
+open -e ~/.squadron/linear.key     # macOS; en Linux: nano ~/.squadron/linear.key
 sq doctor                          # → linear: ok
 sq linear mine                     # tus tareas abiertas
 sq linear issue -id AI-123 -comments
@@ -181,11 +231,21 @@ sq linear sweep                    # tus tareas en In Progress que sq aún no ti
 `sq linear` solo lee. Los comentarios y cambios de estado los sigue haciendo
 `linear-ops` con tu aprobación.
 
-Para que la squad tome sola tus tickets nuevos, crea en T3 Code una tarea
-programada de tipo webhook que arranque `squadron-tech-lead` y usa
-[`templates/t3/sq-barrido`](../templates/t3/sq-barrido): corre `sq linear sweep`
-y solo despierta a T3 cuando hay un ticket nuevo, así no gasta tokens en vano.
-Ponlo en un `cron` o en un `launchd` cada media hora.
+Para que la squad tome sola tus tickets nuevos:
+
+1. En T3 Code, pídele a tu agente: «crea una tarea programada de tipo
+   webhook que arranque la skill squadron-tech-lead con el ticket que llegue
+   en el cuerpo, y que exija la cabecera `x-squadron-token`». T3 devuelve la
+   URL (requiere T3 Connect).
+2. Guarda tú la URL y el valor de la cabecera, cada uno en su archivo con
+   permisos privados (no se los pases a nadie, tampoco a la IA):
+   `~/.squadron/sweep-webhook.url` y `~/.squadron/sweep-webhook.token`.
+3. Saca el script del barrido, que viaja dentro de `sq`:
+   `sq templates export` lo deja en `~/.squadron/templates/t3/sq-barrido`.
+   Corre `sq linear sweep` y solo despierta a T3 cuando hay un ticket nuevo,
+   así no gasta tokens en vano.
+4. Prográmalo cada media hora con `cron` (macOS y Linux):
+   `*/30 9-18 * * 1-5 $HOME/.squadron/templates/t3/sq-barrido`.
 
 ## Reglas comunes
 

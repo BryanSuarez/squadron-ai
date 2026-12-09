@@ -3,6 +3,9 @@ package cli
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -77,10 +80,14 @@ func prInput(ctx context.Context, c *config.Config, s *store.Store, t store.Task
 	if err != nil {
 		return review.Input{}, err
 	}
+	plan, err := s.Plan(ctx, t.ID, sp.PR.HeadSHA)
+	if err != nil {
+		return review.Input{}, err
+	}
 	return review.Input{
 		PR:           sp.PR,
 		Linked:       sp.Linked,
-		Round:        review.RoundFor(verdicts, sp.PR.HeadSHA),
+		Round:        review.RoundPlanned(verdicts, sp.PR.HeadSHA, len(plan)),
 		Spoke:        spoke,
 		CostUSD:      spent.CostUSD,
 		Tokens:       spent.Tokens,
@@ -241,8 +248,14 @@ func (a app) prSync(ctx context.Context, args []string) error {
 		Note  string `json:"note"`
 	}
 	// Listas vacías como [] y no null: los agentes leen el JSON tal cual.
-	queue, closed, failures := []queueItem{}, []closedPR{}, []failure{}
+	queue, closed, failures, outOfScope := []queueItem{}, []closedPR{}, []failure{}, []string{}
 	for _, ref := range refs {
+		// Fuera de review.orgs y review.repos no se lee ni el PR: su título y
+		// su diff los escribe alguien que la squad no conoce.
+		if repo, _, _ := strings.Cut(ref, "#"); !c.Review.InScope(repo) {
+			outOfScope = append(outOfScope, ref)
+			continue
+		}
 		item, gone, err := a.syncOne(ctx, c, s, gh, ref)
 		switch {
 		case err != nil:
@@ -270,14 +283,37 @@ func (a app) prSync(ctx context.Context, args []string) error {
 		}
 		return x.CreatedAt.Compare(y.CreatedAt)
 	})
-	return a.print(map[string]any{
-		"mode":     reviewMode(c),
-		"identity": identity,
-		"queue":    queue,
-		"closed":   closed,
-		"errors":   failures,
-	})
+	out := map[string]any{
+		"mode":       reviewMode(c),
+		"identity":   identity,
+		"queue":      queue,
+		"closed":     closed,
+		"errors":     failures,
+		"outOfScope": outOfScope,
+	}
+	if !c.Review.Scoped() {
+		out["warning"] = unscopedReview
+	}
+	// Lo que espera respuesta del humano sale en cada corrida: una propuesta
+	// hecha hace días no debe depender de que alguien se acuerde de ella.
+	waitingOnHuman, err := pendingForHuman(ctx, s, 0, true)
+	if err != nil {
+		return err
+	}
+	out["waitingOnHuman"] = waitingOnHuman
+	if err := a.print(out); err != nil {
+		return err
+	}
+	// Si no se pudo leer ningún PR (gh sin sesión, sin red), la corrida no
+	// puede pasar por buena con una cola vacía.
+	if len(failures) > 0 && len(queue)+len(closed) == 0 {
+		return errReported
+	}
+	return nil
 }
+
+// unscopedReview avisa que la revisión no tiene límite de organizaciones.
+const unscopedReview = "la revisión no está limitada a tus organizaciones: cualquier PR que te pida revisión entra a la cola; pon review.orgs o review.repos en tu squadron.yaml"
 
 // syncOne sincroniza un PR. Si ya no está abierto, cierra la tarea y la
 // devuelve en gone: como done si fue un merge de la squad, como closed si
@@ -310,18 +346,23 @@ func (a app) syncOne(ctx context.Context, c *config.Config, s *store.Store, gh *
 		gone := func(note string) (queueItem, *store.Task, error) {
 			return queueItem{Assessment: review.Assessment{Next: pr.State, Why: []string{note}}}, &t, nil
 		}
-		requested, err := s.HasAction(ctx, t.ID, store.ActionMergeRequested)
+		// El merge es de la squad solo si ella lo pidió sobre este mismo
+		// commit: si su intento falló y luego alguien empujó y mergeó a mano,
+		// no se cuenta como suyo. Quién lo autorizó sale de ese pedido.
+		req, requested, err := s.LastAction(ctx, t.ID, pr.HeadSHA, store.ActionMergeRequested)
 		if err != nil {
 			return queueItem{}, nil, err
 		}
 		switch {
-		case pr.State == "MERGED" && requested:
-			if err := finishMerge(ctx, c, s, t, pr, false); err != nil {
-				return queueItem{}, nil, err
-			}
-			return gone("mergeado por la squad")
 		case t.State.Closed():
 			return gone("ya estaba cerrado")
+		case pr.State == "MERGED" && requested:
+			// Si la tarea no puede cerrarse como mergeada por la squad (una
+			// compuerta quedó sin aprobar), se cierra como mergeada fuera:
+			// no puede quedar abierta para siempre.
+			if err := finishMerge(ctx, c, s, t, pr, req.Human); err == nil {
+				return gone("mergeado por la squad")
+			}
 		}
 		note := "cerrado en GitHub"
 		if pr.State == "MERGED" {
@@ -391,17 +432,142 @@ func (a app) prShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	plan, err := s.Plan(ctx, t.ID, sp.PR.HeadSHA)
+	if err != nil {
+		return err
+	}
 	sp.PR.Body = "" // largo y ya lo leen los revisores con gh
-	return a.print(map[string]any{
+	out := map[string]any{
 		"task": t, "pr": sp.PR, "linkedIssue": sp.Linked, "syncedAt": sp.SyncedAt, "mode": reviewMode(c),
 		"round": in.Round, "assessment": review.Assess(in), "actions": actions, "gates": gates, "costUsd": in.CostUSD,
+	}
+	if len(plan) > 0 {
+		out["parts"] = plan
+	}
+	return a.print(out)
+}
+
+// prParts reparte un PR grande en partes que un revisor puede leer enteras.
+// Cada parte la revisan dos familias de proveedor, así que el costo se
+// multiplica: el reparto lo aprueba el humano (compuerta plan) antes de
+// guardarse.
+func (a app) prParts(ctx context.Context, args []string) error {
+	fs := flags("pr parts")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	dbPath := fs.String("db", "", "ruta de la base")
+	id := fs.Int64("task", 0, "id de la tarea")
+	lines := fs.Int("lines", 0, "líneas cambiadas por parte, como mucho (por defecto review.part_lines)")
+	dryRun := fs.Bool("dry-run", false, "mostrar el reparto sin proponerlo")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "task"); err != nil {
+		return err
+	}
+	if *lines < 0 {
+		return fmt.Errorf("%w: -lines no puede ser negativo", errUsage)
+	}
+	c, err := loadReviewConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	if err := notShadow(ctx, s, *id); err != nil {
+		return err
+	}
+	t, _, err := prTask(ctx, s, *id)
+	if err != nil {
+		return err
+	}
+	gh, _ := a.ghClient(c)
+	sp, err := refresh(ctx, c, s, gh, t)
+	if err != nil {
+		return err
+	}
+	pr := sp.PR
+	if pr.State != "OPEN" {
+		return fmt.Errorf("%s ya no está abierto en GitHub", t.Ref)
+	}
+	in, err := prInput(ctx, c, s, t, sp)
+	if err != nil {
+		return err
+	}
+	if plan, err := s.Plan(ctx, t.ID, pr.HeadSHA); err != nil {
+		return err
+	} else if len(plan) > 0 {
+		return a.print(map[string]any{"planned": true, "headSha": pr.HeadSHA, "parts": plan, "missing": in.Round.Missing,
+			"next": partsNext(t.ID, in.Round.Missing)})
+	}
+	if !pr.FilesComplete {
+		return fmt.Errorf("GitHub no devolvió la lista completa de archivos de %s: no se puede repartir sin dejar archivos fuera; pide al autor que lo divida", t.Ref)
+	}
+	if n, err := s.AssignmentsOn(ctx, t.ID, pr.HeadSHA); err != nil {
+		return err
+	} else if n > 0 {
+		return fmt.Errorf("el commit %s de %s ya tiene %d encargo(s) de revisión del PR entero: el reparto se decide antes de delegar", short(pr.HeadSHA), t.Ref, n)
+	}
+	size := *lines
+	if size == 0 {
+		size = c.Review.PartSize()
+	}
+	parts := review.Split(pr.FileLines, size)
+	if len(parts) < 2 {
+		return fmt.Errorf("%s cabe en una sola parte de %d líneas: delega la revisión del PR entero", t.Ref, size)
+	}
+	proposal := review.PartsProposal(pr, parts, size)
+	if *dryRun {
+		return a.print(map[string]any{"planned": false, "dryRun": true, "parts": parts, "assignments": 2 * len(parts), "proposal": proposal})
+	}
+	d, err := s.LatestGate(ctx, t.ID, gate.Plan)
+	if err != nil {
+		return err
+	}
+	switch {
+	case d.Status == "approved" && d.Proposal == proposal:
+		if err := s.SavePlan(ctx, t.ID, pr.HeadSHA, parts); err != nil {
+			return err
+		}
+		if in, err = prInput(ctx, c, s, t, sp); err != nil {
+			return err
+		}
+		return a.print(map[string]any{"planned": true, "headSha": pr.HeadSHA, "parts": parts, "missing": in.Round.Missing,
+			"next": partsNext(t.ID, in.Round.Missing)})
+	case d.Status == "rejected" && d.Proposal == proposal:
+		if err := a.print(map[string]any{"planned": false, "rejected": true,
+			"next": "el humano no quiso revisarlo por partes: pide al autor que lo divida con sq pr post -message"}); err != nil {
+			return err
+		}
+		return errReported
+	case d.Status == "pending" && d.Proposal == proposal:
+		// Ya está propuesto; no se duplica.
+	default:
+		if d.ProposalID, err = s.ProposeGate(ctx, t.ID, gate.Plan, proposal); err != nil {
+			return err
+		}
+	}
+	return a.print(map[string]any{
+		"planned": false, "needs": gate.Plan, "parts": parts, "assignments": 2 * len(parts), "proposal": proposal, "proposalId": d.ProposalID,
+		"next": fmt.Sprintf("muestra la propuesta al humano, registra su respuesta con sq gate approve|reject -task %d -gate plan -proposal %d y vuelve a correr sq pr parts", t.ID, d.ProposalID),
 	})
+}
+
+func partsNext(taskID int64, missing []string) string {
+	if len(missing) == 0 {
+		return "todas las partes tienen su revisión cruzada: sigue con sq pr show"
+	}
+	return fmt.Sprintf("delega cada parte a dos familias con sq delegate -role team-pr-reviewer -task %d -part N; faltan: %s",
+		taskID, strings.Join(missing, ", "))
 }
 
 // reviewBrief es la parte del encargo que fija qué revisar: el revisor lee
 // el diff de ese commit, no el del PR, que puede cambiar mientras trabaja.
-func reviewBrief(a store.Assignment, pr github.PR) string {
-	return fmt.Sprintf(`## Encargo de revisión %d
+func reviewBrief(a store.Assignment, pr github.PR, files []string) string {
+	if len(files) == 0 {
+		return fmt.Sprintf(`## Encargo de revisión %d
 
 - PR: %s (%s)
 - Commit a revisar: %s
@@ -413,6 +579,45 @@ Lee el diff de ese commit, no el del PR (el autor puede empujar mientras revisas
 
 Tu veredicto se registra con sq pr verdict -assignment %d.
 `, a.ID, pr.Ref(), pr.URL, a.HeadSHA, pr.BaseRef, pr.Repo, pr.BaseRef, a.HeadSHA, a.ID)
+	}
+	// Un PR grande se revisa por partes: este encargo cubre solo sus
+	// archivos. El filtro va con la lista como JSON, así una ruta con
+	// espacios o comillas no rompe el comando.
+	list, _ := json.Marshal(files)
+	filter := `.[] | select(.filename as $f | any(` + string(list) + `[]; . == $f)) | "### " + .filename + " (" + .status + ")\n" + (.patch // "(GitHub no trae el diff de este archivo: es binario o muy grande; léelo completo)") + "\n"`
+	filter = strings.ReplaceAll(filter, `'`, `'\''`)
+	var b strings.Builder
+	fmt.Fprintf(&b, `## Encargo de revisión %d · parte %d de %d
+
+- PR: %s (%s)
+- Commit a revisar: %s
+- Rama base: %s
+
+Este PR es grande y se revisa por partes. Tu encargo son solo estos %d archivos;
+el resto lo revisan otros agentes. Si un hallazgo depende de un archivo de otra
+parte, léelo para entender, pero reporta solo sobre los tuyos:
+
+`, a.ID, a.Part, a.Parts, pr.Ref(), pr.URL, a.HeadSHA, pr.BaseRef, len(files))
+	for _, f := range files {
+		fmt.Fprintf(&b, "- `%s`\n", f)
+	}
+	fmt.Fprintf(&b, `
+Antes de empezar confirma que el PR sigue en ese commit (si no, responde con
+status blocked: el autor empujó y este encargo ya no sirve):
+
+    gh pr view %d -R %s --json headRefOid --jq .headRefOid
+
+El diff de tus archivos:
+
+    gh api --paginate repos/%s/pulls/%d/files --jq '%s'
+
+Un archivo completo en ese commit:
+
+    gh api -H "Accept: application/vnd.github.raw" "repos/%s/contents/<ruta>?ref=%s"
+
+Tu veredicto vale solo para esta parte y se registra con sq pr verdict -assignment %d.
+`, pr.Number, pr.Repo, pr.Repo, pr.Number, filter, pr.Repo, a.HeadSHA, a.ID)
+	return b.String()
 }
 
 func (a app) prVerdict(ctx context.Context, args []string) error {
@@ -456,8 +661,12 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
+	shadow, isShadow, err := s.Shadow(ctx, t.ID)
+	if err != nil {
+		return err
+	}
 	switch {
-	case sp.PR.State != "OPEN":
+	case sp.PR.State != "OPEN" && !isShadow:
 		return fmt.Errorf("%s ya no está abierto en GitHub", t.Ref)
 	case asg.Used:
 		return fmt.Errorf("el encargo de revisión %d ya tiene veredicto: delega uno nuevo", asg.ID)
@@ -486,17 +695,14 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 		}
 		return errReported
 	}
-	if _, err := s.UseAssignment(ctx, asg.ID); err != nil {
-		return err
-	}
 	verdicts, err := s.Verdicts(ctx, t.ID)
 	if err != nil {
 		return err
 	}
 	round := review.RoundFor(verdicts, asg.HeadSHA)
-	v, err := s.AddVerdict(ctx, t.ID, review.Verdict{
+	v, err := s.RecordVerdict(ctx, asg.ID, review.Verdict{
 		Round: round.Number, HeadSHA: asg.HeadSHA, Provider: asg.Provider, Family: asg.Family, Model: asg.Model,
-		Verdict: res.Verdict, Summary: res.Summary, Findings: res.Findings,
+		Verdict: res.Verdict, Summary: res.Summary, Findings: res.Findings, Part: asg.Part, Parts: asg.Parts,
 	})
 	if err != nil {
 		return err
@@ -511,6 +717,15 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	in, err := prInput(ctx, c, s, t, sp)
 	if err != nil {
 		return err
+	}
+	if isShadow {
+		cmp := compareShadow(t, sp, shadow, in.Round)
+		if cmp.Outcome != shadowPending {
+			if _, err := moveVia(ctx, s, t, "sombra: "+cmp.Outcome, task.Closed); err != nil {
+				return err
+			}
+		}
+		return a.print(map[string]any{"recorded": true, "verdict": v, "round": in.Round, "shadow": cmp})
 	}
 	return a.print(map[string]any{"recorded": true, "verdict": v, "round": in.Round, "assessment": review.Assess(in)})
 }
@@ -573,6 +788,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	id := fs.Int64("task", 0, "id de la tarea")
 	message := fs.String("message", "", "comentario libre en vez de la revisión (p. ej. pedir que se divida); - = stdin")
 	dryRun := fs.Bool("dry-run", false, "mostrar lo que se publicaría sin publicar")
+	force := fs.Bool("force", false, "publicar aunque un intento anterior sobre este commit quedó sin confirmar (después de mirar el PR)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -588,6 +804,9 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if err := notShadow(ctx, s, *id); err != nil {
+		return err
+	}
 	t, _, err := prTask(ctx, s, *id)
 	if err != nil {
 		return err
@@ -623,11 +842,24 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		if *dryRun {
 			return a.print(map[string]any{"posted": false, "dryRun": true, "review": rev})
 		}
-		if err := gh.PostReview(ctx, pr.Repo, pr.Number, rev, body); err != nil {
+		// El mismo comentario no se publica dos veces sobre el mismo commit,
+		// aunque su aprobación siga vigente.
+		sum := sha256.Sum256([]byte(body))
+		digest := "sha256:" + hex.EncodeToString(sum[:8])
+		all, err := s.PRActions(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(all, func(x store.PRAction) bool {
+			return x.Action == store.ActionCommented && x.HeadSHA == pr.HeadSHA && x.Detail == digest
+		}) {
+			return fmt.Errorf("ese comentario ya se publicó sobre el commit %s", short(pr.HeadSHA))
+		}
+		if err := a.publish(ctx, s, gh, t, pr, in.Round.Number, rev, body, *force); err != nil && !errors.Is(err, github.ErrInlineRejected) {
 			return err
 		}
 		if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionCommented,
-			Human: true, HeadSHA: pr.HeadSHA}); err != nil {
+			Human: true, HeadSHA: pr.HeadSHA, Detail: digest}); err != nil {
 			return err
 		}
 		return a.print(map[string]any{"posted": true, "event": rev.Event, "identity": identity, "url": pr.URL})
@@ -669,7 +901,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	if *dryRun {
 		return a.print(map[string]any{"posted": false, "dryRun": true, "review": rev})
 	}
-	err = gh.PostReview(ctx, pr.Repo, pr.Number, rev, fallback)
+	err = a.publish(ctx, s, gh, t, pr, r.Number, rev, fallback, *force)
 	inlineRejected := errors.Is(err, github.ErrInlineRejected)
 	if err != nil && !inlineRejected {
 		return err
@@ -685,6 +917,37 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		"posted": true, "event": rev.Event, "round": r.Number, "inlineComments": len(rev.Comments),
 		"inlineRejected": inlineRejected, "identity": identity, "url": pr.URL,
 	})
+}
+
+// publish publica una revisión dejando constancia del intento. Si un intento
+// anterior sobre el mismo commit quedó sin desenlace (el proceso murió o la
+// red falló después de enviar), no se sabe si GitHub la guardó: publicar otra
+// a ciegas la duplicaría, así que se niega hasta que alguien mire el PR y
+// repita con -force.
+func (a app) publish(ctx context.Context, s *store.Store, gh *github.Client, t store.Task, pr github.PR, round int, rev github.Review, fallback string, force bool) error {
+	last, found, err := s.LastAction(ctx, t.ID, pr.HeadSHA,
+		store.ActionPostRequested, store.ActionPostFailed, store.ActionPosted, store.ActionCommented)
+	if err != nil {
+		return err
+	}
+	if found && last.Action == store.ActionPostRequested && !force {
+		return fmt.Errorf("un intento anterior de publicar sobre el commit %s no confirmó si GitHub guardó la revisión: mira %s; si no está, repite con -force; si ya está, no publiques de nuevo",
+			short(pr.HeadSHA), pr.URL)
+	}
+	if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: round, Action: store.ActionPostRequested,
+		HeadSHA: pr.HeadSHA, Detail: rev.Event}); err != nil {
+		return err
+	}
+	err = gh.PostReview(ctx, pr.Repo, pr.Number, rev, fallback)
+	// Un 4xx es un rechazo explícito: la revisión no existe y se puede
+	// reintentar. Cualquier otro error deja el intento sin confirmar.
+	if err != nil && !errors.Is(err, github.ErrInlineRejected) && strings.Contains(err.Error(), "HTTP 4") {
+		if ferr := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: round, Action: store.ActionPostFailed,
+			HeadSHA: pr.HeadSHA, Detail: firstLine(err.Error())}); ferr != nil {
+			return ferr
+		}
+	}
+	return err
 }
 
 func short(sha string) string { return sha[:min(len(sha), 7)] }
@@ -710,6 +973,9 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
+	if err := notShadow(ctx, s, *id); err != nil {
+		return err
+	}
 	t, _, err := prTask(ctx, s, *id)
 	if err != nil {
 		return err
@@ -782,8 +1048,18 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 		Human: approvedByHuman, HeadSHA: pr.HeadSHA, Detail: subject}); err != nil {
 		return err
 	}
-	if err := gh.Approve(ctx, pr.Repo, pr.Number, pr.HeadSHA, approval); err != nil {
+	// Un reintento (el merge falló después de aprobar) no deja otra
+	// aprobación en el PR.
+	if _, approved, err := s.LastAction(ctx, t.ID, pr.HeadSHA, store.ActionApproved); err != nil {
 		return err
+	} else if !approved {
+		if err := gh.Approve(ctx, pr.Repo, pr.Number, pr.HeadSHA, approval); err != nil {
+			return err
+		}
+		if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionApproved,
+			Human: approvedByHuman, HeadSHA: pr.HeadSHA}); err != nil {
+			return err
+		}
 	}
 	if err := gh.Merge(ctx, pr.Repo, pr.Number, pr.HeadSHA, subject); err != nil {
 		return err
@@ -842,14 +1118,21 @@ func (a app) prMetrics(ctx context.Context, args []string) error {
 		ByReviewer    map[string]*reviewerStats `json:"byReviewer"`
 	}
 	out.ByReviewer = map[string]*reviewerStats{}
+	// Espera al humano toda tarea abierta con una propuesta sin responder,
+	// no solo las que alguien movió al estado awaiting_human.
+	pending, err := s.PendingGates(ctx)
+	if err != nil {
+		return err
+	}
 	var rounds int
 	var hours []float64
 	for _, t := range tasks {
 		out.PRs++
-		switch t.State {
-		case task.Closed:
+		switch {
+		case t.State == task.Closed:
 			out.ClosedOutside++
-		case task.AwaitingHuman:
+		case t.State == task.AwaitingHuman,
+			slices.ContainsFunc(pending, func(p store.PendingGate) bool { return p.Task == t.ID }):
 			out.WaitingOnYou++
 		}
 		verdicts, err := s.Verdicts(ctx, t.ID)

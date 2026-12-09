@@ -33,9 +33,21 @@ type Verdict struct {
 	Summary   string           `json:"summary"`
 	Findings  []result.Finding `json:"findings,omitempty"`
 	CreatedAt time.Time        `json:"createdAt"`
+	// Part y Parts: en un PR revisado por partes, qué parte cubre el
+	// veredicto y en cuántas se repartió. Cero = el PR entero.
+	Part  int `json:"part,omitempty"`
+	Parts int `json:"parts,omitempty"`
 }
 
 func (v Verdict) Reviewer() string { return v.Provider + "/" + v.Model }
+
+// Label es el revisor y, si revisó una parte, cuál.
+func (v Verdict) Label() string {
+	if v.Parts == 0 {
+		return v.Reviewer()
+	}
+	return fmt.Sprintf("%s · parte %d/%d", v.Reviewer(), v.Part, v.Parts)
+}
 
 // Side es de qué lado de la revisión cruzada está el veredicto: su familia de
 // proveedor. La cuenta personal y el hub de un mismo proveedor son un solo
@@ -63,30 +75,44 @@ type Round struct {
 	Verdicts      []Verdict `json:"verdicts"`
 	Decision      string    `json:"decision"`
 	LastVerdictAt time.Time `json:"lastVerdictAt,omitzero"`
+	// Parts: en cuántas partes se revisa el PR (0 = entero). Missing: qué
+	// partes siguen sin su revisión cruzada.
+	Parts   int      `json:"parts,omitempty"`
+	Missing []string `json:"missing,omitempty"`
 }
 
 // Providers devuelve los proveedores que ya revisaron en la ronda.
 func (r Round) Providers() []string {
-	out := make([]string, len(r.Verdicts))
-	for i, v := range r.Verdicts {
-		out[i] = v.Provider
+	var out []string
+	for _, v := range r.Verdicts {
+		if !slices.Contains(out, v.Provider) {
+			out = append(out, v.Provider)
+		}
 	}
 	return out
 }
 
 // RoundFor arma la ronda del commit headSHA. Si ya hay veredictos sobre ese
 // commit es esa ronda; si el autor subió cambios, es la siguiente. De cada
-// familia de proveedor vale su último veredicto.
-func RoundFor(all []Verdict, headSHA string) Round {
+// familia de proveedor vale su último veredicto. Si la ronda se revisó por
+// partes, lo deduce de sus veredictos.
+func RoundFor(all []Verdict, headSHA string) Round { return RoundPlanned(all, headSHA, -1) }
+
+// RoundPlanned es RoundFor cuando se sabe en cuántas partes se revisa el
+// commit (0 = entero; negativo = deducirlo de los veredictos). Solo cuentan
+// los veredictos de ese reparto: uno sobre el PR entero no cubre un PR que se
+// decidió revisar por partes.
+func RoundPlanned(all []Verdict, headSHA string, parts int) Round {
 	last, lastSHA := 0, ""
 	for _, v := range all {
 		if v.Round >= last {
 			last, lastSHA = v.Round, v.HeadSHA
 		}
 	}
-	r := Round{Number: last, HeadSHA: headSHA, Decision: Pending}
+	r := Round{Number: last, HeadSHA: headSHA, Decision: Pending, Parts: max(parts, 0)}
 	if last == 0 || lastSHA != headSHA {
 		r.Number = last + 1
+		_, _, r.Missing = byParts(nil, r.Parts)
 		return r
 	}
 	// Un veredicto de antes de la versión 5 no tiene familia: su lado es su
@@ -95,19 +121,24 @@ func RoundFor(all []Verdict, headSHA string) Round {
 	withFamily := slices.ContainsFunc(all, func(v Verdict) bool {
 		return v.Round == r.Number && v.HeadSHA == headSHA && v.Family != ""
 	})
-	latest := map[string]Verdict{}
+	var inRound []Verdict
 	for _, v := range all {
 		if v.Round == r.Number && v.HeadSHA == headSHA && (v.Family != "" || !withFamily) {
-			latest[v.Side()] = v
+			inRound = append(inRound, v)
 		}
 	}
-	for _, p := range slices.Sorted(maps.Keys(latest)) {
-		r.Verdicts = append(r.Verdicts, latest[p])
-		if t := latest[p].CreatedAt; t.After(r.LastVerdictAt) {
-			r.LastVerdictAt = t
+	if parts < 0 {
+		r.Parts = 0
+		if len(inRound) > 0 {
+			r.Parts = inRound[len(inRound)-1].Parts
 		}
 	}
-	r.Decision = decide(r.Verdicts)
+	r.Verdicts, r.Decision, r.Missing = byParts(inRound, r.Parts)
+	for _, v := range r.Verdicts {
+		if v.CreatedAt.After(r.LastVerdictAt) {
+			r.LastVerdictAt = v.CreatedAt
+		}
+	}
 	return r
 }
 
@@ -246,16 +277,21 @@ func Assess(in Input) Assessment {
 		return next(NextWaitCI, "checks en curso: "+strings.Join(checks.Pending, ", "))
 	case in.Spoke:
 		return next(NextWaitAuthor, fmt.Sprintf("ya se le respondió sobre el commit %s; faltan commits nuevos", short(pr.HeadSHA)))
-	case len(r.Verdicts) == 0 && in.Policy.MaxChangedLines > 0 && pr.Lines() > in.Policy.MaxChangedLines:
-		// Revisar 20 000 líneas con dos modelos cuesta mucho y rinde poco:
-		// primero el humano decide si se pide dividirlo o se revisa igual.
-		return next(NextAskHuman, fmt.Sprintf("cambia %d líneas (tope %d): conviene pedir que lo divida antes de revisarlo", pr.Lines(), in.Policy.MaxChangedLines))
+	case len(r.Verdicts) == 0 && r.Parts == 0 && in.Policy.MaxChangedLines > 0 && pr.Lines() > in.Policy.MaxChangedLines:
+		// Revisar 20 000 líneas de una sola vez cuesta mucho y rinde poco:
+		// primero el humano decide si se pide dividirlo o se revisa por
+		// partes (sq pr parts), que cuesta dos revisiones por parte.
+		return next(NextAskHuman, fmt.Sprintf("cambia %d líneas (tope %d): pide que lo divida (sq pr post -message) o revísalo por partes (sq pr parts)", pr.Lines(), in.Policy.MaxChangedLines))
+	case r.Decision == Pending && r.Parts > 0:
+		return next(NextReview, fmt.Sprintf("se revisa en %d partes; faltan: %s", r.Parts, strings.Join(r.Missing, ", ")))
 	case r.Decision == Pending:
 		why := "falta la revisión cruzada: dos proveedores distintos"
 		if ps := r.Providers(); len(ps) > 0 {
 			why = "falta el segundo revisor; ya revisó " + strings.Join(ps, ", ")
 		}
 		return next(NextReview, why)
+	case r.Decision == RequestChanges && r.Parts > 0:
+		return next(NextPost, "los revisores piden cambios en al menos una parte")
 	case r.Decision == RequestChanges:
 		return next(NextPost, "los dos revisores piden cambios")
 	case r.Decision == Disagree:
@@ -287,7 +323,11 @@ func MergeCheck(in Input) (blockers, human []string) {
 	}
 	switch r.Decision {
 	case Pending:
-		blockers = append(blockers, fmt.Sprintf("falta la revisión cruzada del commit %s", short(pr.HeadSHA)))
+		why := fmt.Sprintf("falta la revisión cruzada del commit %s", short(pr.HeadSHA))
+		if len(r.Missing) > 0 {
+			why += ": " + strings.Join(r.Missing, ", ")
+		}
+		blockers = append(blockers, why)
 	case RequestChanges:
 		blockers = append(blockers, "los revisores piden cambios")
 	}
@@ -310,6 +350,13 @@ var severityLabel = map[string]string{
 var severityRank = map[string]int{"blocker": 0, "major": 1, "minor": 2, "nit": 3}
 
 const header = "🤖 **Revisión automatizada (SquadronAI)**"
+
+// FromSquad dice si el cuerpo de una revisión publicada en GitHub lo escribió
+// la squad. Sale con la cuenta del humano, así que solo el encabezado la
+// distingue de una revisión que escribió él.
+func FromSquad(body string) bool {
+	return strings.Contains(body, "Revisión automatizada (SquadronAI)")
+}
 
 type spot struct {
 	file     string
@@ -387,7 +434,7 @@ func Compose(r Round, headSHA string, limit int) (rev github.Review, fallback st
 		if v.Verdict == RequestChanges {
 			verb = "pide cambios"
 		}
-		fmt.Fprintf(&b, "- **%s** %s: %s\n", v.Reviewer(), verb, v.Summary)
+		fmt.Fprintf(&b, "- **%s** %s: %s\n", v.Label(), verb, v.Summary)
 	}
 	if len(general) > 0 {
 		b.WriteString("\n**Hallazgos generales**\n")
@@ -421,10 +468,11 @@ func Compose(r Round, headSHA string, limit int) (rev github.Review, fallback st
 
 // ApproveBody es el texto de la aprobación en GitHub.
 func ApproveBody(r Round) string {
-	reviewers := make([]string, len(r.Verdicts))
-	var suggestions []string
-	for i, v := range r.Verdicts {
-		reviewers[i] = v.Reviewer()
+	var reviewers, suggestions []string
+	for _, v := range r.Verdicts {
+		if !slices.Contains(reviewers, v.Reviewer()) {
+			reviewers = append(reviewers, v.Reviewer())
+		}
 		for _, f := range v.Findings {
 			where := ""
 			if f.File != "" {
@@ -434,7 +482,11 @@ func ApproveBody(r Round) string {
 		}
 	}
 	var b strings.Builder
-	fmt.Fprintf(&b, "%s: cumple la tarea y pasa los checks. Revisado por %s.\n", header, strings.Join(reviewers, " y "))
+	scope := ""
+	if r.Parts > 0 {
+		scope = fmt.Sprintf(" en %d partes, cada una con dos revisores", r.Parts)
+	}
+	fmt.Fprintf(&b, "%s: cumple la tarea y pasa los checks. Revisado%s por %s.\n", header, scope, strings.Join(reviewers, " y "))
 	if len(suggestions) > 0 {
 		b.WriteString("\nSugerencias para un próximo PR:\n" + strings.Join(suggestions, "\n") + "\n")
 	}
@@ -458,7 +510,7 @@ func Briefing(in Input, why []string, ask string) string {
 	if len(in.Round.Verdicts) > 0 {
 		fmt.Fprintf(&b, "- Revisión cruzada, ronda %d:\n", in.Round.Number)
 		for _, v := range in.Round.Verdicts {
-			fmt.Fprintf(&b, "  - %s: %s — %s\n", v.Reviewer(), v.Verdict, v.Summary)
+			fmt.Fprintf(&b, "  - %s: %s — %s\n", v.Label(), v.Verdict, v.Summary)
 		}
 	}
 	if len(why) > 0 {
@@ -475,6 +527,11 @@ var (
 	linearURL  = regexp.MustCompile(`https?://linear\.app/[^/\s]+/issue/([A-Za-z][A-Za-z0-9]*-\d+)(?:[/?#\s)]|$)`)
 	anyKey     = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-(\d+)\b`)
 	notAnIssue = []string{"UTF", "ISO", "RFC", "HTTP", "TLS", "SSL", "CVE", "GPT"}
+	// Nombres técnicos con forma de tarea. Valen aunque el prefijo sea el de
+	// un equipo: una squad con prefijo SHA sigue escribiendo "SHA-256".
+	notARef = []string{"SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", "MD-5",
+		"UTF-8", "UTF-16", "UTF-32", "ISO-8601", "ISO-8859", "AES-128", "AES-256", "RSA-2048", "RSA-4096",
+		"HTTP-2", "HTTP-3", "TLS-1", "GPT-4", "GPT-5", "GPT-6", "P-256", "P-384", "X-509", "ES-256", "RS-256", "HS-256"}
 )
 
 // FindIssue busca la tarea de Linear en los textos, en orden (título, rama,
@@ -490,16 +547,18 @@ func FindIssue(keys []string, texts ...string) string {
 	if len(keys) > 0 {
 		re := regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(` + strings.Join(keys, "|") + `)-(\d+)(?:[^a-z0-9]|$)`)
 		for _, t := range texts {
-			if m := re.FindStringSubmatch(t); m != nil {
-				return strings.ToUpper(m[1]) + "-" + m[2]
+			for _, m := range re.FindAllStringSubmatch(t, -1) {
+				if ref := strings.ToUpper(m[1]) + "-" + m[2]; !slices.Contains(notARef, ref) {
+					return ref
+				}
 			}
 		}
 		return ""
 	}
 	for _, t := range texts {
 		for _, m := range anyKey.FindAllStringSubmatch(t, -1) {
-			if !slices.Contains(notAnIssue, m[1]) {
-				return m[1] + "-" + m[2]
+			if ref := m[1] + "-" + m[2]; !slices.Contains(notAnIssue, m[1]) && !slices.Contains(notARef, ref) {
+				return ref
 			}
 		}
 	}
