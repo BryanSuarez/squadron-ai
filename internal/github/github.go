@@ -17,16 +17,26 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 // Runner ejecuta gh con los argumentos dados y devuelve su salida estándar.
 // env se agrega al entorno del proceso (por ejemplo GH_TOKEN=…).
 type Runner func(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error)
 
+// Timeout es lo máximo que sq espera a una llamada de gh. Sin tope, un gh
+// colgado (red caída a medias, un prompt de credenciales) deja colgada la
+// corrida programada y a todos los que esperan la base.
+var Timeout = 2 * time.Minute
+
 // CLI es el Runner real: ejecuta el binario gh.
 func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byte, error) {
+	ctx, cancel := context.WithTimeout(ctx, Timeout)
+	defer cancel()
 	cmd := exec.CommandContext(ctx, "gh", args...)
-	cmd.Env = append(os.Environ(), env...)
+	// gh nunca debe quedarse esperando una respuesta en el teclado.
+	cmd.Env = append(os.Environ(), append([]string{"GH_PROMPT_DISABLED=1", "GH_NO_UPDATE_NOTIFIER=1"}, env...)...)
+	cmd.WaitDelay = 5 * time.Second
 	if stdin != nil {
 		cmd.Stdin = bytes.NewReader(stdin)
 	}
@@ -34,6 +44,9 @@ func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byt
 	cmd.Stderr = &stderr
 	out, err := cmd.Output()
 	if err != nil {
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return nil, fmt.Errorf("gh %s: sin respuesta en %s", strings.Join(args[:min(len(args), 3)], " "), Timeout)
+		}
 		msg := strings.TrimSpace(stderr.String())
 		if msg == "" {
 			msg = err.Error()
@@ -329,8 +342,32 @@ var ErrInlineRejected = errors.New("GitHub rechazó los comentarios por línea")
 // PostReview publica una revisión. Si GitHub rechaza los comentarios por
 // línea, la publica sin ellos con fallback como cuerpo y devuelve
 // ErrInlineRejected junto con el resultado.
+// MaxBody es el largo máximo que GitHub acepta en el cuerpo de una revisión o
+// de un comentario (65 536 caracteres), con margen.
+const MaxBody = 60000
+
+// ClampBody recorta un texto que GitHub rechazaría por largo, y lo dice. Sin
+// esto, una revisión con muchos hallazgos falla con 422 y no se publica nada.
+func ClampBody(s string) string {
+	if utf8.RuneCountInString(s) <= MaxBody {
+		return s
+	}
+	const note = "\n\n… _Texto recortado: superaba el largo que GitHub acepta. Los hallazgos completos están en `sq pr show`._\n"
+	r := []rune(s)
+	cut := string(r[:MaxBody-utf8.RuneCountInString(note)])
+	// Se corta en un fin de línea para no dejar un hallazgo a medias.
+	if i := strings.LastIndex(cut, "\n"); i > len(cut)/2 {
+		cut = cut[:i]
+	}
+	return cut + note
+}
+
 func (c *Client) PostReview(ctx context.Context, repo string, number int, r Review, fallback string) error {
 	path := fmt.Sprintf("repos/%s/pulls/%d/reviews", repo, number)
+	r.Body, fallback = ClampBody(r.Body), ClampBody(fallback)
+	for i := range r.Comments {
+		r.Comments[i].Body = ClampBody(r.Comments[i].Body)
+	}
 	body, err := json.Marshal(r)
 	if err != nil {
 		return err
@@ -356,7 +393,7 @@ func (c *Client) PostReview(ctx context.Context, repo string, number int, r Revi
 // queda atada a headSHA: si el autor empuja otro commit, GitHub la muestra
 // sobre el anterior.
 func (c *Client) Approve(ctx context.Context, repo string, number int, headSHA, body string) error {
-	payload, err := json.Marshal(Review{CommitID: headSHA, Body: body, Event: "APPROVE"})
+	payload, err := json.Marshal(Review{CommitID: headSHA, Body: ClampBody(body), Event: "APPROVE"})
 	if err != nil {
 		return err
 	}

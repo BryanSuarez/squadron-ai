@@ -8,8 +8,10 @@ import (
 	_ "embed"
 	"errors"
 	"fmt"
+	"math"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 
 	_ "modernc.org/sqlite" // driver en Go puro: no necesita cgo
@@ -51,13 +53,32 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
 		return nil, err
 	}
-	dsn := "file:" + path + "?_pragma=journal_mode(WAL)&_pragma=busy_timeout(5000)&_pragma=foreign_keys(1)"
+	// _txlock=immediate: cada transacción toma el bloqueo de escritura al
+	// empezar. Con el modo por defecto, una transacción que lee y luego
+	// escribe falla al instante con "database is locked" si otro proceso sq
+	// escribió en medio, porque busy_timeout no cubre ese ascenso; y varios sq
+	// corren a la vez (revisores que terminan juntos, tareas programadas).
+	dsn := "file:" + path + "?_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(1)&_txlock=immediate"
 	db, err := sql.Open("sqlite", dsn)
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{db: db, now: time.Now}
-	if err := s.migrate(ctx); err != nil {
+	// La primera operación abre la conexión y pasa la base a WAL, y ese
+	// cambio no espera el busy_timeout: si otro sq está abriendo la misma
+	// base en ese instante, responde "locked" de inmediato. Se reintenta un
+	// momento en vez de fallar.
+	err = s.migrate(ctx)
+	for wait := 10 * time.Millisecond; err != nil && isBusy(err) && wait < 2*time.Second; wait *= 2 {
+		select {
+		case <-ctx.Done():
+			db.Close()
+			return nil, ctx.Err()
+		case <-time.After(wait):
+		}
+		err = s.migrate(ctx)
+	}
+	if err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrar %s: %w", path, err)
 	}
@@ -76,29 +97,77 @@ func Open(ctx context.Context, path string) (*Store, error) {
 
 func (s *Store) Close() error { return s.db.Close() }
 
-func (s *Store) migrate(ctx context.Context) error {
-	var version int
-	if err := s.db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+// isBusy indica que SQLite no pudo tomar un bloqueo que otro proceso tiene.
+func isBusy(err error) bool {
+	msg := err.Error()
+	return strings.Contains(msg, "SQLITE_BUSY") || strings.Contains(msg, "database is locked")
+}
+
+// Health revisa una base sin crearla ni migrarla: que SQLite la pueda leer,
+// que no esté dañada y que no sea de una versión más nueva de sq.
+func Health(ctx context.Context, path string) error {
+	db, err := sql.Open("sqlite", "file:"+path+"?mode=ro&_pragma=busy_timeout(5000)")
+	if err != nil {
 		return err
 	}
-	for i := version; i < len(migrations); i++ {
-		tx, err := s.db.BeginTx(ctx, nil)
-		if err != nil {
-			return err
-		}
-		if _, err := tx.ExecContext(ctx, migrations[i]); err != nil {
-			tx.Rollback()
-			return fmt.Errorf("versión %d: %w", i+1, err)
-		}
-		if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", i+1)); err != nil {
-			tx.Rollback()
-			return err
-		}
-		if err := tx.Commit(); err != nil {
+	defer db.Close()
+	var result string
+	if err := db.QueryRowContext(ctx, "PRAGMA quick_check").Scan(&result); err != nil {
+		return fmt.Errorf("no es una base de sq o está dañada: %w", err)
+	}
+	if result != "ok" {
+		return fmt.Errorf("la base está dañada: %s", result)
+	}
+	var version int
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return err
+	}
+	if version > len(migrations) {
+		return fmt.Errorf("%w (esquema %d; este sq conoce hasta el %d)", ErrNewerSchema, version, len(migrations))
+	}
+	return nil
+}
+
+// ErrNewerSchema indica que la base la escribió una versión más nueva de sq.
+var ErrNewerSchema = errors.New("la base es de una versión más nueva de sq")
+
+// migrate aplica las migraciones pendientes, una por transacción. La versión
+// se lee dentro de la transacción, que ya tiene el bloqueo de escritura: si
+// varios procesos abren a la vez una base vieja, solo uno aplica cada
+// migración y los demás la encuentran hecha.
+func (s *Store) migrate(ctx context.Context) error {
+	for {
+		done, err := s.migrateOne(ctx)
+		if err != nil || done {
 			return err
 		}
 	}
-	return nil
+}
+
+func (s *Store) migrateOne(ctx context.Context) (done bool, err error) {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer tx.Rollback() // no hace nada si ya hubo Commit
+	var version int
+	if err := tx.QueryRowContext(ctx, "PRAGMA user_version").Scan(&version); err != nil {
+		return false, err
+	}
+	switch {
+	case version > len(migrations):
+		// Un binario viejo escribiría sin las columnas y reglas nuevas.
+		return false, fmt.Errorf("%w (esquema %d; este sq conoce hasta el %d): actualiza con sq update", ErrNewerSchema, version, len(migrations))
+	case version == len(migrations):
+		return true, nil
+	}
+	if _, err := tx.ExecContext(ctx, migrations[version]); err != nil {
+		return false, fmt.Errorf("versión %d: %w", version+1, err)
+	}
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", version+1)); err != nil {
+		return false, err
+	}
+	return false, tx.Commit()
 }
 
 type Task struct {
@@ -176,6 +245,11 @@ func (s *Store) MoveTask(ctx context.Context, id int64, to task.State, note stri
 	if err != nil {
 		return Task{}, err
 	}
+	// Ya está ahí: otro proceso la movió primero (dos revisores que terminan
+	// a la vez). No es un error ni un evento nuevo.
+	if t.State == to {
+		return t, nil
+	}
 	if err := task.CanTransition(t.State, to); err != nil {
 		return Task{}, fmt.Errorf("tarea %d: %w", id, err)
 	}
@@ -238,6 +312,9 @@ var stepStatuses = map[string]bool{"ok": true, "rejected": true, "failed": true}
 func (s *Store) RecordStep(ctx context.Context, st Step) (int64, error) {
 	if !stepStatuses[st.Status] {
 		return 0, fmt.Errorf("estado de paso %q: se espera ok, rejected o failed", st.Status)
+	}
+	if !(st.CostUSD >= 0) || math.IsInf(st.CostUSD, 0) {
+		return 0, fmt.Errorf("costo del paso %v: se espera un número mayor o igual a 0", st.CostUSD)
 	}
 	if _, err := s.Task(ctx, st.TaskID); err != nil {
 		return 0, err

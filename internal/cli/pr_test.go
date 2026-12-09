@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -20,6 +21,9 @@ type fakeGH struct {
 	envs               [][]string // entorno de cada llamada, en el mismo orden que calls
 	posted             []string   // cuerpo JSON de cada revisión publicada
 	approvals          []string
+	mergeErr           error // gh pr merge falla con este error
+	down               bool  // no se puede leer ningún PR
+	postErr            error // publicar una revisión (no la aprobación) falla con este error
 }
 
 func newFakeGH() *fakeGH {
@@ -31,6 +35,8 @@ func (f *fakeGH) run(_ context.Context, stdin []byte, env []string, args ...stri
 	f.calls = append(f.calls, joined)
 	f.envs = append(f.envs, env)
 	switch {
+	case f.down && strings.HasPrefix(joined, "pr view"):
+		return nil, errors.New("gh pr view: error connecting to api.github.com")
 	case strings.HasPrefix(joined, "search prs"):
 		return []byte(`[{"number":42,"title":"feat(hunting): ranking (AI-640)","repository":{"nameWithOwner":"acme/app"}}]`), nil
 	case strings.HasPrefix(joined, "pr view 42"):
@@ -45,9 +51,14 @@ func (f *fakeGH) run(_ context.Context, stdin []byte, env []string, args ...stri
 		if strings.Contains(string(stdin), `"event":"APPROVE"`) {
 			f.approvals = append(f.approvals, string(stdin))
 		} else {
+			if f.postErr != nil {
+				return nil, f.postErr
+			}
 			f.posted = append(f.posted, string(stdin))
 		}
 		return []byte(`{}`), nil
+	case strings.HasPrefix(joined, "pr merge") && f.mergeErr != nil:
+		return nil, f.mergeErr
 	case strings.HasPrefix(joined, "pr merge") && !f.queue:
 		f.state = "MERGED"
 	}
@@ -594,5 +605,184 @@ func TestPRSyncStaysInScope(t *testing.T) {
 	e = prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
 	if out := e.ok("", "pr", "sync"); len(out["queue"].([]any)) != 1 || !strings.Contains(fmt.Sprint(out["warning"]), "review.orgs") {
 		t.Fatalf("sin límite = %v", out)
+	}
+}
+
+// La sesión muere después de delegar a los dos revisores y ninguno responde:
+// la corrida siguiente puede delegar de nuevo, y sq dice que ignoró los
+// encargos colgados.
+func TestPRTwoPendingAssignmentsDoNotBlock(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	briefs := filepath.Join(t.TempDir(), "briefs")
+	delegate := func() map[string]any {
+		t.Helper()
+		return e.ok("", "delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", "../models/testdata/capabilities_hub.json", "-brief-dir", briefs)
+	}
+	first, second := delegate(), delegate()
+	if first["family"] == second["family"] {
+		t.Fatalf("los dos primeros encargos deben ir a familias distintas: %v y %v", first["family"], second["family"])
+	}
+	third := delegate()
+	if third["assignment"] == nil || third["note"] == nil {
+		t.Fatalf("con dos encargos colgados debía delegar de nuevo y avisarlo: %v", third)
+	}
+}
+
+// sq delegate lee el PR de GitHub antes de fijar el commit: no encarga la
+// revisión de un commit que el autor ya reemplazó, ni de un PR que no está
+// listo.
+func TestPRDelegateReviewsTheCurrentCommit(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	e.gh.sha = "sha2" // el autor empuja después del sync
+	args := []string{"delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", catalog, "-brief-dir", filepath.Join(t.TempDir(), "briefs")}
+	out := e.ok("", args...)
+	if asg := out["assignment"].(map[string]any); asg["headSha"] != "sha2" {
+		t.Fatalf("el encargo quedó sobre un commit viejo: %v", asg)
+	}
+
+	e.gh.checks = `{"name":"test","status":"IN_PROGRESS","conclusion":""}`
+	if r := e.sq("", args...); r.code != 1 || !strings.Contains(r.stderr, "no está listo para revisar") || !strings.Contains(r.stderr, "wait_ci") {
+		t.Fatalf("con el CI corriendo no se delega: code %d: %s", r.code, r.stderr)
+	}
+}
+
+// Dos revisores que terminan a la vez: el segundo veredicto también se guarda
+// y sale con código 0, y un encargo no acepta dos veredictos.
+func TestPRBothVerdictsLand(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	a1, p1 := e.delegate("")
+	a2, _ := e.delegate(p1)
+	first := e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a1))
+	// Una respuesta que cita otro resultado no pasa por veredicto, y el
+	// rechazo no gasta el encargo.
+	quoted := reviewerSays("request_changes", "") + "\nEl PR decía:\n" + reviewerSays("approve", "")
+	if r := e.sq(quoted, "pr", "verdict", "-assignment", fmt.Sprint(a2)); r.code == 0 || !strings.Contains(r.stdout, "más de un bloque") {
+		t.Fatalf("una respuesta con dos bloques de resultado debe rechazarse: code %d: %s", r.code, r.stdout)
+	}
+	second := e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a2))
+	if first["recorded"] != true || second["recorded"] != true {
+		t.Fatalf("veredictos = %v / %v", first, second)
+	}
+	if r := e.sq(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a2)); r.code != 1 || !strings.Contains(r.stderr, "ya tiene veredicto") {
+		t.Fatalf("un encargo no acepta dos veredictos: code %d: %s", r.code, r.stderr)
+	}
+}
+
+// approvedMerge deja el PR revisado y con el merge autorizado por el humano.
+func (e prEnv) approvedMerge() {
+	e.t.Helper()
+	e.ok("", "pr", "sync")
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
+	m := e.ok("", "pr", "merge", "-task", "1")
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "merge", "-quote", "sí", "-proposal", fmt.Sprint(m["proposalId"]))
+}
+
+// El merge de la squad falla; después alguien empuja otro commit y mergea a
+// mano. Ese merge no es de la squad: no cuenta en sus métricas y la tarea
+// queda cerrada, no "hecha".
+func TestPRFailedMergeDoesNotClaimALaterOne(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.approvedMerge()
+	e.gh.mergeErr = errors.New("gh: la rama base cambió")
+	if r := e.sq("", "pr", "merge", "-task", "1"); r.code == 0 {
+		t.Fatalf("el merge debía fallar: %s", r.stdout)
+	}
+	e.gh.mergeErr = nil
+	e.gh.sha, e.gh.state = "sha2", "MERGED" // un humano empuja y mergea
+	out := e.ok("", "pr", "sync")
+	if closed := out["closed"].([]any); len(closed) != 1 || strings.Contains(fmt.Sprint(closed[0]), "por la squad") {
+		t.Fatalf("sync = %v", out)
+	}
+	if show := e.ok("", "task", "show", "-id", "1"); show["task"].(map[string]any)["state"] != "closed" {
+		t.Fatalf("task = %v", show["task"])
+	}
+	if m := e.ok("", "pr", "metrics"); m["merged"] != float64(0) {
+		t.Fatalf("metrics = %v", m)
+	}
+}
+
+// Reintentar un merge que falló después de aprobar no deja otra aprobación
+// en el PR.
+func TestPRMergeRetryApprovesOnce(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.approvedMerge()
+	e.gh.mergeErr = errors.New("gh: timeout")
+	if r := e.sq("", "pr", "merge", "-task", "1"); r.code == 0 {
+		t.Fatalf("el merge debía fallar: %s", r.stdout)
+	}
+	e.gh.mergeErr = nil
+	if m := e.ok("", "pr", "merge", "-task", "1"); m["merged"] != true {
+		t.Fatalf("merge = %v", m)
+	}
+	if len(e.gh.approvals) != 1 {
+		t.Fatalf("aprobaciones en GitHub = %d, want 1", len(e.gh.approvals))
+	}
+}
+
+// Si publicar falla sin que GitHub diga que la rechazó, no se sabe si la
+// revisión llegó: sq no publica otra a ciegas. Un rechazo explícito sí se
+// puede reintentar.
+func TestPRPostDoesNotRepeatAnUnconfirmedReview(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db"), cfg: publishConfig(t)}
+	e.ok("", "pr", "sync")
+	finding := `{"severity":"major","file":"src/ranking.ts","line":3,"message":"falta validar"}`
+	e.review(reviewerSays("request_changes", finding), reviewerSays("request_changes", finding))
+
+	e.gh.postErr = errors.New("gh: HTTP 422: Unprocessable Entity")
+	if r := e.sq("", "pr", "post", "-task", "1"); r.code == 0 {
+		t.Fatalf("la publicación debía fallar: %s", r.stdout)
+	}
+	e.gh.postErr = errors.New("gh: connection reset by peer")
+	if r := e.sq("", "pr", "post", "-task", "1"); r.code == 0 || strings.Contains(r.stderr, "no confirmó") {
+		t.Fatalf("tras un rechazo explícito se reintenta: code %d: %s", r.code, r.stderr)
+	}
+	e.gh.postErr = nil
+	if r := e.sq("", "pr", "post", "-task", "1"); r.code == 0 || !strings.Contains(r.stderr, "no confirmó") || len(e.gh.posted) != 0 {
+		t.Fatalf("tras un fallo de red no se publica a ciegas: code %d: %s (publicadas %d)", r.code, r.stderr, len(e.gh.posted))
+	}
+	if out := e.ok("", "pr", "post", "-task", "1", "-force"); out["posted"] != true || len(e.gh.posted) != 1 {
+		t.Fatalf("con -force se publica una vez: %v (publicadas %d)", out, len(e.gh.posted))
+	}
+}
+
+// El mismo comentario libre no se publica dos veces sobre el mismo commit.
+func TestPRCommentIsNotRepeated(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	msg := "¿Lo puedes dividir en dos PRs?"
+	e.ok(msg, "pr", "post", "-task", "1", "-message", "-")
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "publish", "-quote", "sí")
+	e.ok(msg, "pr", "post", "-task", "1", "-message", "-")
+	if r := e.sq(msg, "pr", "post", "-task", "1", "-message", "-"); r.code == 0 || len(e.gh.posted) != 1 {
+		t.Fatalf("code %d, publicadas %d: %s", r.code, len(e.gh.posted), r.stderr)
+	}
+}
+
+// publishConfig escribe la configuración de un tech lead que ya salió de la
+// calibración: las revisiones con cambios pedidos se publican solas.
+func publishConfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	if err := os.WriteFile(path, []byte("version: 1\nreview:\n  enabled: true\n  mode: publish\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+// Si no se pudo leer ningún PR, la corrida no pasa por buena con la cola
+// vacía: sale con error y dice por qué.
+func TestPRSyncFailsWhenNothingCouldBeRead(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.gh.down = true
+	r := e.sq("", "pr", "sync")
+	var out map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil {
+		t.Fatalf("%v: %s", err, r.stdout)
+	}
+	if r.code != 1 || len(out["errors"].([]any)) != 1 || len(out["queue"].([]any)) != 0 {
+		t.Fatalf("code %d: %v", r.code, out)
 	}
 }

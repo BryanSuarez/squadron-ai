@@ -472,7 +472,44 @@ func TestBudgetSurvivesUnreadableLogs(t *testing.T) {
 	}
 	r := run(t, "", "delegate", "-role", "linear-ops", "-task", "1", "-catalog", "../models/testdata/capabilities.json",
 		"-brief-dir", filepath.Join(dir, "briefs"), "-config", exampleConfig, "-db", db)
-	if r.code != 0 || !strings.Contains(r.stdout, "último sq usage scan") {
+	// La carpeta ilegible se salta, las demás se leen y el aviso lo dice.
+	if r.code != 0 || !strings.Contains(r.stdout, "no se pudieron leer") {
 		t.Fatalf("code %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+}
+
+// Los agentes leen stdout: un fallo también sale ahí como JSON, y un error de
+// uso no entierra el mensaje bajo la ayuda completa.
+func TestFailuresAreJSONOnStdout(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sq.db")
+	r := run(t, "", "task", "show", "-db", db, "-id", "99")
+	var out map[string]any
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != 1 || out["ok"] != false || out["error"] == "" {
+		t.Fatalf("code %d, stdout %q (%v)", r.code, r.stdout, err)
+	}
+	r = run(t, "", "task", "add", "-db", db)
+	out = nil
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != 2 || out["usage"] != true {
+		t.Fatalf("code %d, stdout %q (%v)", r.code, r.stdout, err)
+	}
+	if n := strings.Count(r.stderr, "\n"); n > 3 || !strings.Contains(r.stderr, "sq help task") {
+		t.Fatalf("un error de uso debe ser corto y decir dónde está la ayuda (%d líneas): %s", n, r.stderr)
+	}
+}
+
+// Un costo negativo o no numérico bajaría el gasto de la tarea.
+func TestStepAddRejectsBadCosts(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sq.db")
+	if r := run(t, "", "task", "add", "-db", db, "-kind", "issue", "-ref", "AI-1", "-title", "t"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	for _, cost := range []string{"-5", "NaN", "Inf", "-Inf"} {
+		r := run(t, "", "step", "add", "-db", db, "-task", "1", "-role", "implementer", "-provider", "codex", "-model", "m", "-status", "ok", "-cost", cost)
+		if r.code != 2 {
+			t.Errorf("-cost %s: code %d, want 2: %s", cost, r.code, r.stderr)
+		}
+	}
+	if r := run(t, "", "step", "add", "-db", db, "-task", "1", "-role", "implementer", "-provider", "codex", "-model", "m", "-status", "ok", "-cost", "0.25"); r.code != 0 {
+		t.Fatalf("un costo válido debe aceptarse: %s", r.stderr)
 	}
 }

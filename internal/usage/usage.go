@@ -9,10 +9,10 @@ package usage
 import (
 	"bufio"
 	"encoding/json"
-	"io/fs"
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 )
@@ -48,29 +48,51 @@ func identify(text string) (role, ref string, ok bool) {
 	return m[1], ref, true
 }
 
-// files devuelve los .jsonl modificados después de since.
-func files(root string, since time.Time) ([]string, error) {
-	var out []string
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+// files devuelve los .jsonl modificados después de since, y lo que no pudo
+// leer. Sigue los enlaces simbólicos (la carpeta de registros o una de sus
+// subcarpetas puede ser un enlace a otro disco): sin seguirlos el consumo
+// sale en cero y el tope de gasto nunca se alcanza.
+func files(root string, since time.Time) (out, skipped []string) {
+	seen := map[string]bool{}
+	var walk func(dir string)
+	walk = func(dir string) {
+		real, err := filepath.EvalSymlinks(dir)
 		if err != nil {
-			if os.IsNotExist(err) {
-				return filepath.SkipAll
+			if !os.IsNotExist(err) {
+				skipped = append(skipped, dir+": "+err.Error())
 			}
-			return err
+			return
 		}
-		if d.IsDir() || !strings.HasSuffix(p, ".jsonl") {
-			return nil
+		if seen[real] {
+			return // un enlace que apunta a una carpeta ya recorrida
 		}
-		info, err := d.Info()
+		seen[real] = true
+		entries, err := os.ReadDir(real)
 		if err != nil {
-			return err
+			if !os.IsNotExist(err) {
+				skipped = append(skipped, dir+": "+err.Error())
+			}
+			return
 		}
-		if info.ModTime().After(since) {
-			out = append(out, p)
+		for _, e := range entries {
+			p := filepath.Join(dir, e.Name())
+			info, err := os.Stat(p) // Stat y no Lstat: resuelve el enlace
+			if err != nil {
+				if !os.IsNotExist(err) { // un enlace roto no es un registro
+					skipped = append(skipped, p+": "+err.Error())
+				}
+				continue
+			}
+			switch {
+			case info.IsDir():
+				walk(p)
+			case strings.HasSuffix(p, ".jsonl") && info.ModTime().After(since):
+				out = append(out, p)
+			}
 		}
-		return nil
-	})
-	return out, err
+	}
+	walk(root)
+	return out, skipped
 }
 
 // lines recorre un .jsonl; las líneas de estos registros pueden ser enormes.
@@ -119,17 +141,25 @@ func text(content any) string {
 	return b.String()
 }
 
-// ScanClaude lee los registros de Claude Code (~/.claude/projects).
-func ScanClaude(root string, since time.Time) ([]Record, error) {
-	paths, err := files(root, since)
-	if err != nil {
-		return nil, err
-	}
-	var out []Record
+// ScanClaude lee los registros de Claude Code (~/.claude/projects). Un
+// registro que no se puede leer se salta y se devuelve en skipped: uno dañado
+// no puede dejar sin contar a todos los demás.
+//
+// Una sesión que cambió de modelo a mitad de camino da un Record por modelo,
+// para que cada tramo se cobre a su precio. El primero conserva la ruta del
+// archivo como Source; los demás llevan "#<modelo>" al final.
+func ScanClaude(root string, since time.Time) (out []Record, skipped []string, err error) {
+	paths, skipped := files(root, since)
 	for _, p := range paths {
-		var rec Record
+		var base Record
 		seen := false
-		perMessage := map[string]map[string]any{} // el uso se repite por bloque: se cuenta una vez por mensaje
+		type call struct {
+			usage map[string]any
+			model string
+			at    time.Time
+		}
+		perMessage := map[string]call{} // el uso se repite por bloque: se cuenta una vez por mensaje
+		var order []string              // modelos en el orden en que aparecen
 		err := lines(p, func(d map[string]any) bool {
 			msg := obj(d["message"])
 			if !seen {
@@ -140,42 +170,61 @@ func ScanClaude(root string, since time.Time) ([]Record, error) {
 				if !ok {
 					return false // el primer mensaje no es un encargo: no es de la squad
 				}
-				seen, rec.Role, rec.Ref, rec.StartedAt = true, role, ref, ts(d["timestamp"])
+				seen, base.Role, base.Ref, base.StartedAt = true, role, ref, ts(d["timestamp"])
 				return true
 			}
 			if u := obj(msg["usage"]); u != nil && str(msg["id"]) != "" {
-				perMessage[str(msg["id"])] = u
-				rec.Model = str(msg["model"])
-				rec.FinishedAt = ts(d["timestamp"])
+				model := str(msg["model"])
+				perMessage[str(msg["id"])] = call{u, model, ts(d["timestamp"])}
+				if !slices.Contains(order, model) {
+					order = append(order, model)
+				}
 			}
 			return true
 		})
 		if err != nil {
-			return nil, err
+			skipped = append(skipped, p+": "+err.Error())
+			continue
 		}
 		if !seen {
 			continue
 		}
-		for _, u := range perMessage {
+		byModel := map[string]*Record{}
+		for _, c := range perMessage {
+			rec := byModel[c.model]
+			if rec == nil {
+				rec = &Record{Provider: "claudeAgent", Model: c.model, Role: base.Role, Ref: base.Ref, StartedAt: base.StartedAt}
+				byModel[c.model] = rec
+			}
 			rec.Calls++
-			rec.InputTokens += num(u["input_tokens"]) + num(u["cache_creation_input_tokens"])
-			rec.CachedTokens += num(u["cache_read_input_tokens"])
-			rec.OutputTokens += num(u["output_tokens"])
+			rec.InputTokens += num(c.usage["input_tokens"]) + num(c.usage["cache_creation_input_tokens"])
+			rec.CachedTokens += num(c.usage["cache_read_input_tokens"])
+			rec.OutputTokens += num(c.usage["output_tokens"])
+			if c.at.After(rec.FinishedAt) {
+				rec.FinishedAt = c.at
+			}
 		}
-		rec.Source, rec.Provider = p, "claudeAgent"
-		out = append(out, rec)
+		if len(order) == 0 { // el encargo llegó y el agente aún no respondió
+			base.Source, base.Provider = p, "claudeAgent"
+			out = append(out, base)
+			continue
+		}
+		for i, model := range order {
+			rec := byModel[model]
+			rec.Source = p
+			if i > 0 {
+				rec.Source = p + "#" + model
+			}
+			out = append(out, *rec)
+		}
 	}
-	return out, nil
+	return out, skipped, nil
 }
 
 // ScanCodex lee los registros de Codex (~/.codex/sessions). El encargo es el
 // primer mensaje de usuario que no son las instrucciones de AGENTS.md.
-func ScanCodex(root string, since time.Time) ([]Record, error) {
-	paths, err := files(root, since)
-	if err != nil {
-		return nil, err
-	}
-	var out []Record
+func ScanCodex(root string, since time.Time) (out []Record, skipped []string, err error) {
+	paths, skipped := files(root, since)
 	for _, p := range paths {
 		var rec Record
 		seen, decided := false, false
@@ -201,7 +250,8 @@ func ScanCodex(root string, since time.Time) ([]Record, error) {
 			return seen || !decided // un registro ajeno no se lee entero
 		})
 		if err != nil {
-			return nil, err
+			skipped = append(skipped, p+": "+err.Error())
+			continue
 		}
 		if !seen {
 			continue
@@ -215,5 +265,5 @@ func ScanCodex(root string, since time.Time) ([]Record, error) {
 		rec.Source, rec.Provider = p, "codex"
 		out = append(out, rec)
 	}
-	return out, nil
+	return out, skipped, nil
 }

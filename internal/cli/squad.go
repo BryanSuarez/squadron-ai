@@ -123,7 +123,9 @@ func crossAvoid(ctx context.Context, s *store.Store, roleName string, r config.R
 		slices.Sort(reviewed)
 		av := avoidance{Avoid: out}
 		if len(out) > len(reviewed) {
-			av.Fallback = reviewed
+			// No nil aunque nadie haya dado veredicto: dos encargos colgados
+			// (la sesión murió) no pueden trabar la ronda para siempre.
+			av.Fallback = append([]string{}, reviewed...)
 		}
 		return av, nil
 	case t.Kind == task.KindIssue && r.CrossProvider && len(r.Checks) > 0:
@@ -283,12 +285,25 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	// encargo; el veredicto solo se acepta contra ese encargo.
 	var pr *github.PR
 	if in.Task != nil && in.Task.Kind == task.KindPRReview && r.Kind == "review" {
-		sp, err := s.PullRequest(ctx, in.Task.ID)
+		// El encargo fija el commit que se revisa: se lee de GitHub ahora y
+		// no de la foto del último sync, o los dos revisores gastarían sobre
+		// un commit que el autor ya reemplazó.
+		gh, _ := a.ghClient(c)
+		sp, err := refresh(ctx, c, s, gh, *in.Task)
 		if err != nil {
 			return err
 		}
 		if sp.PR.State != "OPEN" {
 			return fmt.Errorf("%s ya no está abierto en GitHub", in.Task.Ref)
+		}
+		rin, err := prInput(ctx, c, s, *in.Task, sp)
+		if err != nil {
+			return err
+		}
+		// Con el CI corriendo o en rojo, en borrador o con conflictos, la
+		// revisión se perdería: el autor va a empujar otro commit.
+		if as := review.Assess(rin); as.Next == review.NextWaitCI || as.Next == review.NextWaitAuthor {
+			return fmt.Errorf("%s no está listo para revisar (%s): %s", in.Task.Ref, as.Next, strings.Join(as.Why, "; "))
 		}
 		pr = &sp.PR
 	}

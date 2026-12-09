@@ -299,7 +299,7 @@ func TestUpdateRejectsBrokenLink(t *testing.T) {
 func TestDoctorDB(t *testing.T) {
 	dir := t.TempDir()
 	missing := filepath.Join(dir, "nueva", "sq.db")
-	if c := dbCheck(missing); c.Status != checkOK {
+	if c := dbCheck(context.Background(), missing); c.Status != checkOK {
 		t.Fatalf("base ausente = %+v", c)
 	}
 	if _, err := os.Stat(filepath.Dir(missing)); !errors.Is(err, os.ErrNotExist) {
@@ -309,8 +309,24 @@ func TestDoctorDB(t *testing.T) {
 	if err := os.Symlink(filepath.Join(dir, "no-existe"), broken); err != nil {
 		t.Fatal(err)
 	}
-	if c := dbCheck(broken); c.Status != checkError {
+	if c := dbCheck(context.Background(), broken); c.Status != checkError {
 		t.Fatalf("un enlace roto a la base es un error, no una base nueva: %+v", c)
+	}
+	// Un archivo que no es una base de SQLite no pasa por bueno.
+	garbage := filepath.Join(dir, "basura.db")
+	if err := os.WriteFile(garbage, []byte("esto no es una base de datos de sqlite, solo texto de relleno"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if c := dbCheck(context.Background(), garbage); c.Status != checkError || c.Fix == "" {
+		t.Fatalf("un archivo dañado no es una base sana: %+v", c)
+	}
+	// Una base real y sana sí.
+	good := filepath.Join(dir, "buena.db")
+	if r := run(t, "", "task", "add", "-db", good, "-kind", "issue", "-ref", "AI-1", "-title", "t"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if c := dbCheck(context.Background(), good); c.Status != checkOK {
+		t.Fatalf("base sana = %+v", c)
 	}
 }
 

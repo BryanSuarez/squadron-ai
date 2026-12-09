@@ -475,6 +475,11 @@ var (
 	linearURL  = regexp.MustCompile(`https?://linear\.app/[^/\s]+/issue/([A-Za-z][A-Za-z0-9]*-\d+)(?:[/?#\s)]|$)`)
 	anyKey     = regexp.MustCompile(`\b([A-Z][A-Z0-9]{1,9})-(\d+)\b`)
 	notAnIssue = []string{"UTF", "ISO", "RFC", "HTTP", "TLS", "SSL", "CVE", "GPT"}
+	// Nombres técnicos con forma de tarea. Valen aunque el prefijo sea el de
+	// un equipo: una squad con prefijo SHA sigue escribiendo "SHA-256".
+	notARef = []string{"SHA-1", "SHA-224", "SHA-256", "SHA-384", "SHA-512", "MD-5",
+		"UTF-8", "UTF-16", "UTF-32", "ISO-8601", "ISO-8859", "AES-128", "AES-256", "RSA-2048", "RSA-4096",
+		"HTTP-2", "HTTP-3", "TLS-1", "GPT-4", "GPT-5", "GPT-6", "P-256", "P-384", "X-509", "ES-256", "RS-256", "HS-256"}
 )
 
 // FindIssue busca la tarea de Linear en los textos, en orden (título, rama,
@@ -490,16 +495,18 @@ func FindIssue(keys []string, texts ...string) string {
 	if len(keys) > 0 {
 		re := regexp.MustCompile(`(?i)(?:^|[^a-z0-9])(` + strings.Join(keys, "|") + `)-(\d+)(?:[^a-z0-9]|$)`)
 		for _, t := range texts {
-			if m := re.FindStringSubmatch(t); m != nil {
-				return strings.ToUpper(m[1]) + "-" + m[2]
+			for _, m := range re.FindAllStringSubmatch(t, -1) {
+				if ref := strings.ToUpper(m[1]) + "-" + m[2]; !slices.Contains(notARef, ref) {
+					return ref
+				}
 			}
 		}
 		return ""
 	}
 	for _, t := range texts {
 		for _, m := range anyKey.FindAllStringSubmatch(t, -1) {
-			if !slices.Contains(notAnIssue, m[1]) {
-				return m[1] + "-" + m[2]
+			if ref := m[1] + "-" + m[2]; !slices.Contains(notAnIssue, m[1]) && !slices.Contains(notARef, ref) {
+				return ref
 			}
 		}
 	}

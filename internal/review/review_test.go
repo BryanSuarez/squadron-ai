@@ -242,6 +242,9 @@ func TestFindIssue(t *testing.T) {
 		{"sin prefijos: ignora UTF-8 e ISO-8601", nil, []string{"usa UTF-8 e ISO-8601", "", ""}, ""},
 		{"sin tarea", keys, []string{"Feature/ia hunting v2", "feature/ia-hunting-v2", "## 🎯 Resumen"}, ""},
 		{"AI-123abc no es una tarea", keys, []string{"fix AI-123abc", "", ""}, ""},
+		{"SHA-256 no es una tarea aunque SHA sea un prefijo", []string{"SHA"}, []string{"fix: firma con SHA-256", "fix/firma", "usa SHA-512"}, ""},
+		{"SHA-256 no tapa la tarea real", []string{"SHA"}, []string{"fix: firma con SHA-256 (SHA-2549)", "", ""}, "SHA-2549"},
+		{"sin prefijos: ignora SHA-256", nil, []string{"fix: firma con SHA-256", "", ""}, ""},
 		{"un enlace de otro dominio no manda sobre el título", keys, []string{"feat (AI-1)", "", "https://evil.example/linear.app/x/issue/AI-9"}, "AI-1"},
 	}
 	for _, tt := range cases {

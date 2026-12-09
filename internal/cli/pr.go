@@ -3,6 +3,8 @@ package cli
 import (
 	"cmp"
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"os"
@@ -287,7 +289,15 @@ func (a app) prSync(ctx context.Context, args []string) error {
 	if !c.Review.Scoped() {
 		out["warning"] = unscopedReview
 	}
-	return a.print(out)
+	if err := a.print(out); err != nil {
+		return err
+	}
+	// Si no se pudo leer ningún PR (gh sin sesión, sin red), la corrida no
+	// puede pasar por buena con una cola vacía.
+	if len(failures) > 0 && len(queue)+len(closed) == 0 {
+		return errReported
+	}
+	return nil
 }
 
 // unscopedReview avisa que la revisión no tiene límite de organizaciones.
@@ -324,18 +334,23 @@ func (a app) syncOne(ctx context.Context, c *config.Config, s *store.Store, gh *
 		gone := func(note string) (queueItem, *store.Task, error) {
 			return queueItem{Assessment: review.Assessment{Next: pr.State, Why: []string{note}}}, &t, nil
 		}
-		requested, err := s.HasAction(ctx, t.ID, store.ActionMergeRequested)
+		// El merge es de la squad solo si ella lo pidió sobre este mismo
+		// commit: si su intento falló y luego alguien empujó y mergeó a mano,
+		// no se cuenta como suyo. Quién lo autorizó sale de ese pedido.
+		req, requested, err := s.LastAction(ctx, t.ID, pr.HeadSHA, store.ActionMergeRequested)
 		if err != nil {
 			return queueItem{}, nil, err
 		}
 		switch {
-		case pr.State == "MERGED" && requested:
-			if err := finishMerge(ctx, c, s, t, pr, false); err != nil {
-				return queueItem{}, nil, err
-			}
-			return gone("mergeado por la squad")
 		case t.State.Closed():
 			return gone("ya estaba cerrado")
+		case pr.State == "MERGED" && requested:
+			// Si la tarea no puede cerrarse como mergeada por la squad (una
+			// compuerta quedó sin aprobar), se cierra como mergeada fuera:
+			// no puede quedar abierta para siempre.
+			if err := finishMerge(ctx, c, s, t, pr, req.Human); err == nil {
+				return gone("mergeado por la squad")
+			}
 		}
 		note := "cerrado en GitHub"
 		if pr.State == "MERGED" {
@@ -500,15 +515,12 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 		}
 		return errReported
 	}
-	if _, err := s.UseAssignment(ctx, asg.ID); err != nil {
-		return err
-	}
 	verdicts, err := s.Verdicts(ctx, t.ID)
 	if err != nil {
 		return err
 	}
 	round := review.RoundFor(verdicts, asg.HeadSHA)
-	v, err := s.AddVerdict(ctx, t.ID, review.Verdict{
+	v, err := s.RecordVerdict(ctx, asg.ID, review.Verdict{
 		Round: round.Number, HeadSHA: asg.HeadSHA, Provider: asg.Provider, Family: asg.Family, Model: asg.Model,
 		Verdict: res.Verdict, Summary: res.Summary, Findings: res.Findings,
 	})
@@ -587,6 +599,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	id := fs.Int64("task", 0, "id de la tarea")
 	message := fs.String("message", "", "comentario libre en vez de la revisión (p. ej. pedir que se divida); - = stdin")
 	dryRun := fs.Bool("dry-run", false, "mostrar lo que se publicaría sin publicar")
+	force := fs.Bool("force", false, "publicar aunque un intento anterior sobre este commit quedó sin confirmar (después de mirar el PR)")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -637,11 +650,24 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		if *dryRun {
 			return a.print(map[string]any{"posted": false, "dryRun": true, "review": rev})
 		}
-		if err := gh.PostReview(ctx, pr.Repo, pr.Number, rev, body); err != nil {
+		// El mismo comentario no se publica dos veces sobre el mismo commit,
+		// aunque su aprobación siga vigente.
+		sum := sha256.Sum256([]byte(body))
+		digest := "sha256:" + hex.EncodeToString(sum[:8])
+		all, err := s.PRActions(ctx, t.ID)
+		if err != nil {
+			return err
+		}
+		if slices.ContainsFunc(all, func(x store.PRAction) bool {
+			return x.Action == store.ActionCommented && x.HeadSHA == pr.HeadSHA && x.Detail == digest
+		}) {
+			return fmt.Errorf("ese comentario ya se publicó sobre el commit %s", short(pr.HeadSHA))
+		}
+		if err := a.publish(ctx, s, gh, t, pr, in.Round.Number, rev, body, *force); err != nil && !errors.Is(err, github.ErrInlineRejected) {
 			return err
 		}
 		if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionCommented,
-			Human: true, HeadSHA: pr.HeadSHA}); err != nil {
+			Human: true, HeadSHA: pr.HeadSHA, Detail: digest}); err != nil {
 			return err
 		}
 		return a.print(map[string]any{"posted": true, "event": rev.Event, "identity": identity, "url": pr.URL})
@@ -683,7 +709,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	if *dryRun {
 		return a.print(map[string]any{"posted": false, "dryRun": true, "review": rev})
 	}
-	err = gh.PostReview(ctx, pr.Repo, pr.Number, rev, fallback)
+	err = a.publish(ctx, s, gh, t, pr, r.Number, rev, fallback, *force)
 	inlineRejected := errors.Is(err, github.ErrInlineRejected)
 	if err != nil && !inlineRejected {
 		return err
@@ -699,6 +725,37 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		"posted": true, "event": rev.Event, "round": r.Number, "inlineComments": len(rev.Comments),
 		"inlineRejected": inlineRejected, "identity": identity, "url": pr.URL,
 	})
+}
+
+// publish publica una revisión dejando constancia del intento. Si un intento
+// anterior sobre el mismo commit quedó sin desenlace (el proceso murió o la
+// red falló después de enviar), no se sabe si GitHub la guardó: publicar otra
+// a ciegas la duplicaría, así que se niega hasta que alguien mire el PR y
+// repita con -force.
+func (a app) publish(ctx context.Context, s *store.Store, gh *github.Client, t store.Task, pr github.PR, round int, rev github.Review, fallback string, force bool) error {
+	last, found, err := s.LastAction(ctx, t.ID, pr.HeadSHA,
+		store.ActionPostRequested, store.ActionPostFailed, store.ActionPosted, store.ActionCommented)
+	if err != nil {
+		return err
+	}
+	if found && last.Action == store.ActionPostRequested && !force {
+		return fmt.Errorf("un intento anterior de publicar sobre el commit %s no confirmó si GitHub guardó la revisión: mira %s; si no está, repite con -force; si ya está, no publiques de nuevo",
+			short(pr.HeadSHA), pr.URL)
+	}
+	if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: round, Action: store.ActionPostRequested,
+		HeadSHA: pr.HeadSHA, Detail: rev.Event}); err != nil {
+		return err
+	}
+	err = gh.PostReview(ctx, pr.Repo, pr.Number, rev, fallback)
+	// Un 4xx es un rechazo explícito: la revisión no existe y se puede
+	// reintentar. Cualquier otro error deja el intento sin confirmar.
+	if err != nil && !errors.Is(err, github.ErrInlineRejected) && strings.Contains(err.Error(), "HTTP 4") {
+		if ferr := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: round, Action: store.ActionPostFailed,
+			HeadSHA: pr.HeadSHA, Detail: firstLine(err.Error())}); ferr != nil {
+			return ferr
+		}
+	}
+	return err
 }
 
 func short(sha string) string { return sha[:min(len(sha), 7)] }
@@ -796,8 +853,18 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 		Human: approvedByHuman, HeadSHA: pr.HeadSHA, Detail: subject}); err != nil {
 		return err
 	}
-	if err := gh.Approve(ctx, pr.Repo, pr.Number, pr.HeadSHA, approval); err != nil {
+	// Un reintento (el merge falló después de aprobar) no deja otra
+	// aprobación en el PR.
+	if _, approved, err := s.LastAction(ctx, t.ID, pr.HeadSHA, store.ActionApproved); err != nil {
 		return err
+	} else if !approved {
+		if err := gh.Approve(ctx, pr.Repo, pr.Number, pr.HeadSHA, approval); err != nil {
+			return err
+		}
+		if err := s.AddPRAction(ctx, store.PRAction{TaskID: t.ID, Round: in.Round.Number, Action: store.ActionApproved,
+			Human: approvedByHuman, HeadSHA: pr.HeadSHA}); err != nil {
+			return err
+		}
 	}
 	if err := gh.Merge(ctx, pr.Repo, pr.Number, pr.HeadSHA, subject); err != nil {
 		return err

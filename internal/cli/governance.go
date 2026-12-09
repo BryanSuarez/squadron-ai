@@ -174,20 +174,24 @@ func (a app) usageScan(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	claude, codex, err := scanUsage(ctx, s, *claudeDir, *codexDir, time.Now().Add(-*since))
+	claude, codex, skipped, err := scanUsage(ctx, s, *claudeDir, *codexDir, time.Now().Add(-*since))
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"agentRuns": claude + codex, "claude": claude, "codex": codex})
+	if skipped == nil {
+		skipped = []string{}
+	}
+	// skipped: registros que no se pudieron leer; su consumo no está contado.
+	return a.print(map[string]any{"agentRuns": claude + codex, "claude": claude, "codex": codex, "skipped": skipped})
 }
 
 // scanUsage lee los registros de Claude Code y Codex modificados desde from y
 // guarda el consumo de los agentes de la squad. Una carpeta vacía es la de
 // siempre en HOME. Las instancias del hub escriben en las mismas carpetas.
-func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, from time.Time) (claude, codex int, err error) {
+func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, from time.Time) (claude, codex int, skipped []string, err error) {
 	home, err := os.UserHomeDir()
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if claudeDir == "" {
 		claudeDir = filepath.Join(home, ".claude", "projects")
@@ -195,18 +199,18 @@ func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, 
 	if codexDir == "" {
 		codexDir = filepath.Join(home, ".codex", "sessions")
 	}
-	cl, err := usage.ScanClaude(claudeDir, from)
+	cl, skippedClaude, err := usage.ScanClaude(claudeDir, from)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	cx, err := usage.ScanCodex(codexDir, from)
+	cx, skippedCodex, err := usage.ScanCodex(codexDir, from)
 	if err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
 	if err := s.SaveUsage(ctx, append(cl, cx...)); err != nil {
-		return 0, 0, err
+		return 0, 0, nil, err
 	}
-	return len(cl), len(cx), nil
+	return len(cl), len(cx), append(skippedClaude, skippedCodex...), nil
 }
 
 // checkBudget frena una delegación cuando la tarea ya pasó su presupuesto.
@@ -218,8 +222,10 @@ func checkBudget(ctx context.Context, c *config.Config, s *store.Store, t store.
 	if c.Policy.TaskBudgetTokens == 0 && c.Policy.TaskBudgetUSD == 0 {
 		return "", nil
 	}
-	if _, _, err := scanUsage(ctx, s, "", "", t.CreatedAt.Add(-time.Minute)); err != nil {
+	if _, _, skipped, err := scanUsage(ctx, s, "", "", t.CreatedAt.Add(-time.Minute)); err != nil {
 		warning = "no se pudo leer el consumo reciente de los agentes (" + err.Error() + "): el tope se comparó con el último sq usage scan"
+	} else if len(skipped) > 0 {
+		warning = fmt.Sprintf("%d registro(s) de agentes no se pudieron leer y su consumo no está contado (el primero: %s)", len(skipped), skipped[0])
 	}
 	spent, err := spend(ctx, c, s, t)
 	if err != nil {

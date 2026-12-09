@@ -51,3 +51,16 @@ func TestParse(t *testing.T) {
 		t.Fatal("se esperaba error")
 	}
 }
+
+// Una tarea fallida se puede reintentar; una entregada es final.
+func TestFailedTasksCanBeRetried(t *testing.T) {
+	if err := CanTransition(Failed, Queued); err != nil {
+		t.Fatal(err)
+	}
+	if err := CanTransition(Done, Queued); err == nil {
+		t.Fatal("done es final: lo que sigue es otra tarea")
+	}
+	if !Failed.Closed() {
+		t.Fatal("failed sigue contando como tarea que no avanza sola")
+	}
+}

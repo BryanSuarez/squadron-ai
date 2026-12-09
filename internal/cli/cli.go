@@ -9,6 +9,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"strings"
@@ -94,14 +95,36 @@ func runWith(ctx context.Context, args []string, stdin io.Reader, stdout, stderr
 		fmt.Fprint(stdout, helpText)
 		return 0
 	case errors.Is(err, errUsage):
-		fmt.Fprintf(stderr, "sq: %v\n\n%s", err, helpText)
+		// El error y dónde está la ayuda; la ayuda entera (decenas de
+		// líneas) tapaba el mensaje.
+		fmt.Fprintf(stderr, "sq: %v\n%s\n", err, usageHint(args))
+		a.fail(err, true)
 		return 2
 	case errors.Is(err, errReported):
 		return 1 // la salida JSON ya explica el problema
 	default:
 		fmt.Fprintf(stderr, "sq: %v\n", err)
+		a.fail(err, false)
 		return 1
 	}
+}
+
+// fail deja el error también en la salida estándar como JSON: los agentes
+// leen stdout, y un fallo que solo va a stderr les llega como salida vacía.
+func (a app) fail(err error, usage bool) {
+	out := map[string]any{"ok": false, "error": err.Error()}
+	if usage {
+		out["usage"] = true
+	}
+	_ = a.print(out)
+}
+
+// usageHint dice cómo ver la ayuda del comando que falló.
+func usageHint(args []string) string {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		return "Ayuda: sq help " + args[0]
+	}
+	return "Ayuda: sq help"
 }
 
 type app struct {
@@ -564,6 +587,14 @@ func (a app) stepAdd(ctx context.Context, args []string) error {
 	}
 	if err := required(fs, "task", "role", "provider", "model", "status"); err != nil {
 		return err
+	}
+	// Un costo negativo o no numérico bajaría el gasto de la tarea y con él
+	// el tope de presupuesto.
+	if math.IsNaN(st.CostUSD) || math.IsInf(st.CostUSD, 0) || st.CostUSD < 0 {
+		return fmt.Errorf("%w: -cost debe ser un número de dólares mayor o igual a 0", errUsage)
+	}
+	if st.Duration < 0 {
+		return fmt.Errorf("%w: -duration no puede ser negativa", errUsage)
 	}
 	s, err := openStore(ctx, *dbPath)
 	if err != nil {

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"slices"
 	"time"
 
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
@@ -125,6 +126,14 @@ const (
 	// el PR mergeado antes de que termine sq pr merge, sabe que fue la squad.
 	ActionMergeRequested = "merge_requested"
 	ActionMerged         = "merged"
+	// ActionApproved: la aprobación de un commit ya está en GitHub. Un
+	// reintento de sq pr merge no la repite.
+	ActionApproved = "approved"
+	// ActionPostRequested se guarda antes de publicar y ActionPostFailed si
+	// GitHub rechazó la publicación. Un post_requested sin desenlace significa
+	// que no se sabe si la revisión llegó: no se publica otra a ciegas.
+	ActionPostRequested = "post_requested"
+	ActionPostFailed    = "post_failed"
 )
 
 type PRAction struct {
@@ -135,6 +144,21 @@ type PRAction struct {
 	HeadSHA   string    `json:"headSha,omitempty"`
 	Detail    string    `json:"detail,omitempty"`
 	CreatedAt time.Time `json:"createdAt"`
+}
+
+// LastAction devuelve la acción más reciente de una tarea sobre un commit,
+// entre las indicadas.
+func (s *Store) LastAction(ctx context.Context, taskID int64, headSHA string, actions ...string) (PRAction, bool, error) {
+	all, err := s.PRActions(ctx, taskID)
+	if err != nil {
+		return PRAction{}, false, err
+	}
+	for i := len(all) - 1; i >= 0; i-- {
+		if all[i].HeadSHA == headSHA && slices.Contains(actions, all[i].Action) {
+			return all[i], true, nil
+		}
+	}
+	return PRAction{}, false, nil
 }
 
 func (s *Store) AddPRAction(ctx context.Context, a PRAction) error {
@@ -262,6 +286,39 @@ func (s *Store) Assignment(ctx context.Context, id int64) (Assignment, error) {
 
 // UseAssignment marca el encargo como respondido. Solo una vez: un encargo
 // no puede aportar dos veredictos.
+// RecordVerdict marca el encargo como usado y guarda su veredicto en una sola
+// transacción: si el proceso muere en medio, el encargo no queda gastado sin
+// veredicto (habría que pagar otra revisión).
+func (s *Store) RecordVerdict(ctx context.Context, assignmentID int64, v review.Verdict) (review.Verdict, error) {
+	findings, err := json.Marshal(v.Findings)
+	if err != nil {
+		return v, err
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return v, err
+	}
+	defer tx.Rollback() // no hace nada si ya hubo Commit
+	now := s.now().UnixMilli()
+	var taskID int64
+	err = tx.QueryRowContext(ctx,
+		`UPDATE review_assignments SET used_at = ? WHERE id = ? AND used_at = 0 RETURNING task_id`, now, assignmentID).Scan(&taskID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return v, fmt.Errorf("el encargo de revisión %d ya tiene veredicto: delega uno nuevo", assignmentID)
+	}
+	if err != nil {
+		return v, err
+	}
+	v.CreatedAt = time.UnixMilli(now)
+	if _, err := tx.ExecContext(ctx,
+		`INSERT INTO reviews (task_id, round, head_sha, provider, family, model, verdict, summary, findings, created_at)
+		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		taskID, v.Round, v.HeadSHA, v.Provider, v.Family, v.Model, v.Verdict, v.Summary, findings, now); err != nil {
+		return v, err
+	}
+	return v, tx.Commit()
+}
+
 func (s *Store) UseAssignment(ctx context.Context, id int64) (Assignment, error) {
 	a, err := s.Assignment(ctx, id)
 	if err != nil {

@@ -17,6 +17,7 @@ import (
 
 	squadron "github.com/BryanSuarez/squadron-ai"
 	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/store"
 )
 
 // releaseRepo es donde se publican las versiones de sq.
@@ -52,7 +53,7 @@ func (a app) doctor(ctx context.Context, args []string) error {
 		pathCheck(),
 		a.ghCheck(ctx),
 		configCheck(*cfgPath),
-		dbCheck(*dbPath),
+		dbCheck(ctx, *dbPath),
 		reviewCheck(*cfgPath),
 		linearCheck(*cfgPath),
 		skillsCheck("Claude", *claudeDir),
@@ -186,7 +187,7 @@ func shortList(names []string, n int) string {
 	return fmt.Sprintf("%s y %d más", strings.Join(names[:n], ", "), len(names)-n)
 }
 
-func dbCheck(path string) Check {
+func dbCheck(ctx context.Context, path string) Check {
 	c := Check{Name: "db"}
 	if path == "" {
 		home, err := config.Home()
@@ -211,6 +212,11 @@ func dbCheck(path string) Check {
 	f.Close()
 	if err != nil {
 		c.Status, c.Detail = checkError, err.Error()
+		return c
+	}
+	if err := store.Health(ctx, path); err != nil {
+		c.Status, c.Detail = checkError, path+": "+err.Error()
+		c.Fix = "si es de una versión más nueva, sq update; si está dañada, restaura una copia o muévela a otro nombre para empezar una nueva"
 		return c
 	}
 	c.Status, c.Detail = checkOK, fmt.Sprintf("%s (%d KB)", path, info.Size()/1024)
