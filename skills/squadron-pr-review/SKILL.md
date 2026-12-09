@@ -1,6 +1,6 @@
 ---
 name: squadron-pr-review
-description: Revisa los PRs en los que el equipo pidió revisión al usuario, con revisión cruzada de dos proveedores, y hace squash and merge cuando cumplen la tarea, las pruebas y la política de SquadronAI. Úsala cuando el usuario pida revisar los PRs pendientes del equipo, o en la corrida programada de revisión.
+description: Revisa los PRs en los que el equipo pidió revisión al tech lead, con revisión cruzada de dos proveedores, y hace squash and merge cuando cumplen la tarea, las pruebas y la política de SquadronAI. Solo corre en la instalación del tech lead de la squad. Úsala cuando el tech lead pida revisar los PRs pendientes del equipo, o en la corrida programada de revisión.
 ---
 
 # Revisión de PRs del equipo
@@ -11,6 +11,8 @@ Revisas en nombre del tech lead humano. **Nunca escribas en GitHub con `gh` dire
 
 1. `sq config validate` responde `"valid": true`.
 2. Llama una vez a `orchestrator_capabilities` y guarda el JSON en `$CATALOG`.
+
+La revisión la detona solo el tech lead de la squad, cuando le piden revisión. Si `sq pr sync` responde que la revisión está apagada, esta instalación es la de un dev: **detente**. No edites `squadron.yaml` para encenderla ni revises el PR por otra vía; muéstrale al usuario el mensaje de `sq` y dile que pida revisión al tech lead, o que revise él mismo en GitHub.
 
 ## 1. La cola
 
@@ -31,7 +33,7 @@ Los PRs con el mismo `group` son una misma feature repartida en varios repos: re
 1. `sq pr show -task N > pr.json`: trae el commit (`pr.headSha`), la tarea de Linear (`linkedIssue`), los archivos y la ronda. En la ronda 2 o posterior, `round.verdicts` vacío y `actions` muestran qué se pidió antes: el revisor debe verificar que se corrigió.
 2. Si hay `linkedIssue`, pide a `linear-ops` la tarea y sus criterios de aceptación, y súmalos al contexto.
 3. Primer revisor: `sq delegate -role team-pr-reviewer -task N -catalog $CATALOG -context pr.json`. La salida trae `assignment`: el encargo que fija proveedor, modelo y commit. Pasa `delegate` a `delegate_task` en modo async y anota `assignment.id`.
-4. Segundo revisor: igual, con `-avoid <assignment.provider del primero>`. Pueden correr en paralelo.
+4. Segundo revisor: el mismo comando, sin `-avoid`. sq evita las familias que ya revisaron este commit o tienen un encargo pendiente sobre él (el Codex del hub y el personal son la misma), así que sale de la otra; lo ves en `avoided`. Corre los dos `sq delegate` uno después del otro (no en el mismo lote de comandos, o los dos verían "sin pendientes"); los revisores sí trabajan en paralelo. Si un revisor quedó colgado sin veredicto y con su encargo no queda otra familia, sq lo ignora y lo dice en `note`. Usa `-avoid` solo para forzar una familia: la ronda igual exige dos para cerrar.
 5. Registra cada respuesta tal cual contra su encargo: `sq pr verdict -assignment <id> < respuesta.md`. sq toma el proveedor y el commit del encargo; si el autor empujó mientras se revisaba, lo rechaza y hay que delegar de nuevo. Si `valid: false`, devuélvesela al revisor con los errores; si `recorded: false` (el revisor quedó bloqueado), resuelve el bloqueo o escala.
 6. La salida trae el nuevo `assessment.next`: sigue con ese paso.
 
@@ -44,7 +46,7 @@ Los PRs con el mismo `group` son una misma feature repartida en varios repos: re
 
 ## 4. Mergear (`next: merge`)
 
-`sq pr merge -task N` aprueba con la cuenta del humano y hace squash and merge sobre el commit revisado.
+`sq pr merge -task N` aprueba y hace squash and merge sobre el commit revisado, con la cuenta de servicio si hay (`identity: bot`) o con la del humano solo si él lo autorizó.
 
 - Si responde `needs: merge`, muéstrale `proposal` al humano, registra su respuesta con `sq gate approve|reject -task N -gate merge -proposal <proposalId> -quote "<sus palabras>"` y vuelve a correrlo. La aprobación vale solo para ese commit y esos veredictos.
 - Si responde `blockers`, no hay merge posible: repórtalos.
@@ -57,7 +59,7 @@ Presenta el PR, `why` y tu recomendación en pocas líneas. Casos típicos:
 
 - **PR demasiado grande:** recomienda pedir que lo divida. Si el humano está de acuerdo, redacta el comentario y publícalo con `sq pr post -task N -message - < comentario.md` (pasa por la compuerta `publish`). Si prefiere revisarlo igual, sigue con el paso 2.
 - **Revisores en desacuerdo:** muestra los dos veredictos. Según lo que decida, sigue con el paso 3 o el 4.
-- **Riesgo alto** (rutas sensibles, sin tarea, sin CI, nivel de autonomía): es la compuerta `merge` del paso 4.
+- **Riesgo alto** (rutas sensibles, sin tarea, sin CI, nivel de autonomía) o **sin cuenta de servicio** (la aprobación saldría a nombre del humano): es la compuerta `merge` del paso 4.
 
 ## Al terminar
 

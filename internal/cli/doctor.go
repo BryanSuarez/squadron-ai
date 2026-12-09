@@ -52,6 +52,8 @@ func (a app) doctor(ctx context.Context, args []string) error {
 		a.ghCheck(ctx),
 		configCheck(*cfgPath),
 		dbCheck(*dbPath),
+		reviewCheck(*cfgPath),
+		linearCheck(*cfgPath),
 		skillsCheck("Claude", *claudeDir),
 		skillsCheck("Codex", *codexDir),
 		toolCheck("claude", "Claude Code", "instala Claude Code: https://claude.com/claude-code"),
@@ -121,8 +123,45 @@ func configCheck(path string) Check {
 	c.Status, c.Detail = checkOK, strings.Join(l.Sources, " + ")
 	if len(l.Sources) == 1 {
 		c.Fix = "opcional: sq config init para tus prefijos de Linear y precios"
+		return c
+	}
+	user := l.Sources[len(l.Sources)-1]
+	data, err := os.ReadFile(user)
+	if err != nil {
+		return c // LoadLayered acaba de leerlo: si ahora falla, lo dirá el próximo comando
+	}
+	repeated, err := config.Redundant(squadron.DefaultConfig, data)
+	if err != nil || len(repeated) == 0 {
+		return c
+	}
+	c.Status = checkWarn
+	c.Detail += "; repite los valores por defecto en: " + shortList(repeated, 6)
+	c.Fix = "borra esas claves de " + user + " y deja solo lo que cambiaste: repetidas congelan los valores de esta versión y no te llegan los cambios de las siguientes"
+	return c
+}
+
+// shortList une los primeros n nombres y dice cuántos más hay.
+// reviewCheck dice si esta instalación revisa PRs. Apagada no es un problema:
+// es lo normal en la máquina de un dev.
+func reviewCheck(cfgPath string) Check {
+	c := Check{Name: "review", Status: checkOK}
+	cfg, err := loadConfig(cfgPath)
+	switch {
+	case err != nil:
+		c.Status, c.Detail = checkWarn, "sin configuración válida no se puede revisar"
+	case !cfg.Review.Enabled:
+		c.Detail = "apagada: esta instalación no revisa PRs; la revisión la detona el tech lead de la squad cuando le piden revisión (review.enabled: true solo en su squadron.yaml)"
+	default:
+		c.Detail = "encendida en modo " + reviewMode(cfg) + ": revisa los PRs en los que te piden revisión"
 	}
 	return c
+}
+
+func shortList(names []string, n int) string {
+	if len(names) <= n {
+		return strings.Join(names, ", ")
+	}
+	return fmt.Sprintf("%s y %d más", strings.Join(names[:n], ", "), len(names)-n)
 }
 
 func dbCheck(path string) Check {

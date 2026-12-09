@@ -23,8 +23,12 @@ import (
 type Config struct {
 	Version  int                 `yaml:"version"`
 	Profiles map[string][]string `yaml:"profiles"`
-	// ProviderTools dice qué herramientas tiene cada proveedor, por ejemplo
-	// codex: [linear]. Los roles que las requieren solo corren ahí.
+	// PreferProviders son las instancias de T3 que se prueban primero cuando
+	// un candidato nombra un driver (claudeAgent, codex…), por ejemplo
+	// [claudeHub, codexHub] para usar el hub antes que la cuenta personal.
+	PreferProviders []string `yaml:"prefer_providers"`
+	// ProviderTools dice qué herramientas tiene cada instancia de T3, por
+	// ejemplo codex: [linear]. Los roles que las requieren solo corren ahí.
 	ProviderTools map[string][]string `yaml:"provider_tools"`
 	Roles         map[string]Role     `yaml:"roles"`
 	// TriageRoles pueden trabajar antes de que el humano apruebe el
@@ -38,10 +42,27 @@ type Config struct {
 	// Pricing: precio de cada modelo en dólares por millón de tokens. Sin
 	// precio, el consumo de ese modelo no suma al tope de gasto y sq lo avisa.
 	Pricing map[string]usage.Price `yaml:"pricing"`
+	Linear  Linear                 `yaml:"linear"`
+}
+
+// Linear configura la lectura directa de Linear (sq linear …).
+type Linear struct {
+	// APIKeyEnv es la variable de entorno con la API key personal. Si no
+	// está definida, sq lee ~/.squadron/linear.key (con permisos 600).
+	APIKeyEnv string `yaml:"api_key_env"`
+	// SweepStates son los estados que barre sq linear sweep.
+	SweepStates []string `yaml:"sweep_states"`
+	// Teams son las claves de equipo que se barren; vacío = todos.
+	Teams []string `yaml:"teams"`
 }
 
 // Review configura la revisión de los PRs del equipo.
 type Review struct {
+	// Enabled enciende la revisión de PRs en esta instalación. La revisión la
+	// detona solo el tech lead de la squad, cuando le piden revisión: en la
+	// instalación de un dev queda apagada y `sq pr` no revisa nada, aunque un
+	// compañero le pida revisión.
+	Enabled bool `yaml:"enabled"`
 	// Mode: calibration (por defecto) pide al humano aprobar cada revisión
 	// antes de publicarla en GitHub; publish la publica directo.
 	Mode string `yaml:"mode"`
@@ -94,6 +115,9 @@ type Role struct {
 	Kind string `yaml:"kind"`
 	// CrossProvider: corre en un proveedor distinto al que escribió el código.
 	CrossProvider bool `yaml:"cross_provider"`
+	// Checks son los roles cuyo trabajo revisa un rol cross_provider. En una
+	// tarea propia, sq evita solo las familias que hicieron esos encargos.
+	Checks []string `yaml:"checks"`
 	// Requires son herramientas que el proveedor debe tener.
 	Requires []string `yaml:"requires"`
 }
@@ -143,6 +167,14 @@ func (c *Config) Validate() error {
 			}
 		}
 	}
+	for i, p := range c.PreferProviders {
+		switch {
+		case p == "":
+			errs = append(errs, errors.New("prefer_providers: hay una instancia vacía"))
+		case slices.Contains(c.PreferProviders[:i], p):
+			errs = append(errs, fmt.Errorf("prefer_providers: %q está repetida", p))
+		}
+	}
 	if len(c.Roles) == 0 {
 		errs = append(errs, errors.New("no hay roles definidos"))
 	}
@@ -157,6 +189,14 @@ func (c *Config) Validate() error {
 		for _, tool := range r.Requires {
 			if !c.offers(tool) {
 				errs = append(errs, fmt.Errorf("rol %q: ningún proveedor de provider_tools tiene %q", name, tool))
+			}
+		}
+		if len(r.Checks) > 0 && !r.CrossProvider {
+			errs = append(errs, fmt.Errorf("rol %q: checks solo sirve con cross_provider: true", name))
+		}
+		for _, checked := range r.Checks {
+			if _, ok := c.Roles[checked]; !ok {
+				errs = append(errs, fmt.Errorf("rol %q: checks nombra el rol %q, que no existe", name, checked))
 			}
 		}
 	}
@@ -223,8 +263,8 @@ func (c *Config) offers(tool string) bool {
 }
 
 // Constraints arma las restricciones de modelo de un rol.
-func (c *Config) Constraints(r Role, avoid, effort string) models.Constraints {
-	return models.Constraints{Avoid: avoid, Effort: effort, Requires: r.Requires, ProviderTools: c.ProviderTools}
+func (c *Config) Constraints(r Role, avoid []string, effort string) models.Constraints {
+	return models.Constraints{Avoid: avoid, Prefer: c.PreferProviders, Effort: effort, Requires: r.Requires, ProviderTools: c.ProviderTools}
 }
 
 // TaskType devuelve un tipo de tarea por nombre.

@@ -38,6 +38,24 @@ func (a app) ghClient(c *config.Config) (*github.Client, string) {
 	return github.New(a.gh, nil), "humano"
 }
 
+// errReviewOff: esta instalación no revisa PRs.
+var errReviewOff = errors.New("la revisión de PRs está apagada en esta instalación: la detona solo el tech lead de la squad, cuando le piden revisión. Pídele revisión a tu tech lead; si el tech lead eres tú, pon review.enabled: true en tu squadron.yaml")
+
+// loadReviewConfig carga la configuración para un comando que revisa PRs y lo
+// rechaza si la revisión está apagada. Así un dev puede instalar sq para sus
+// tareas y sus PRs sin que su máquina revise, publique ni mergee el PR de un
+// compañero que le pidió revisión: eso le toca a la squad del tech lead.
+func loadReviewConfig(path string) (*config.Config, error) {
+	c, err := loadConfig(path)
+	if err != nil {
+		return nil, err
+	}
+	if !c.Review.Enabled {
+		return nil, errReviewOff
+	}
+	return c, nil
+}
+
 func reviewMode(c *config.Config) string {
 	if c.Review.Calibrating() {
 		return config.ReviewCalibration
@@ -55,19 +73,21 @@ func prInput(ctx context.Context, c *config.Config, s *store.Store, t store.Task
 	if err != nil {
 		return review.Input{}, err
 	}
-	cost, _, err := spend(ctx, c, s, t)
+	spent, err := spend(ctx, c, s, t)
 	if err != nil {
 		return review.Input{}, err
 	}
 	return review.Input{
-		PR:        sp.PR,
-		Linked:    sp.Linked,
-		Round:     review.RoundFor(verdicts, sp.PR.HeadSHA),
-		Spoke:     spoke,
-		CostUSD:   cost,
-		Policy:    c.Policy,
-		Review:    c.Review,
-		MergeGate: slices.Contains(gate.ForType(c, t.Kind, t.Type), gate.Merge),
+		PR:           sp.PR,
+		Linked:       sp.Linked,
+		Round:        review.RoundFor(verdicts, sp.PR.HeadSHA),
+		Spoke:        spoke,
+		CostUSD:      spent.CostUSD,
+		Tokens:       spent.Tokens,
+		BudgetGrants: spent.Grants,
+		Policy:       c.Policy,
+		Review:       c.Review,
+		MergeGate:    slices.Contains(gate.ForType(c, t.Kind, t.Type), gate.Merge),
 	}, nil
 }
 
@@ -181,7 +201,7 @@ func (a app) prSync(ctx context.Context, args []string) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -340,7 +360,7 @@ func (a app) prShow(ctx context.Context, args []string) error {
 	if err := required(fs, "task"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -408,7 +428,7 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	if err := required(fs, "assignment"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -475,7 +495,7 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 	}
 	round := review.RoundFor(verdicts, asg.HeadSHA)
 	v, err := s.AddVerdict(ctx, t.ID, review.Verdict{
-		Round: round.Number, HeadSHA: asg.HeadSHA, Provider: asg.Provider, Model: asg.Model,
+		Round: round.Number, HeadSHA: asg.HeadSHA, Provider: asg.Provider, Family: asg.Family, Model: asg.Model,
 		Verdict: res.Verdict, Summary: res.Summary, Findings: res.Findings,
 	})
 	if err != nil {
@@ -559,7 +579,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	if err := required(fs, "task"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -681,7 +701,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	if err := required(fs, "task"); err != nil {
 		return err
 	}
-	c, err := loadConfig(*cfgPath)
+	c, err := loadReviewConfig(*cfgPath)
 	if err != nil {
 		return err
 	}
@@ -694,7 +714,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	gh, _ := a.ghClient(c)
+	gh, identity := a.ghClient(c)
 	sp, err := refresh(ctx, c, s, gh, t)
 	if err != nil {
 		return err
@@ -705,6 +725,12 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 		return err
 	}
 	blockers, human := review.MergeCheck(in)
+	// Sin cuenta de servicio, la aprobación en GitHub sale con la cuenta del
+	// humano y cuenta para la protección de la rama como si él hubiera
+	// revisado. Eso solo con su autorización, aunque el nivel no la exija.
+	if identity != "bot" && len(human) == 0 {
+		human = append(human, "sin cuenta de servicio (review.bot_token_env), la aprobación en GitHub saldría a tu nombre")
+	}
 	if len(blockers) > 0 {
 		if err := a.print(map[string]any{"merged": false, "blockers": blockers}); err != nil {
 			return err
@@ -730,6 +756,9 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 				return err
 			}
 			return errReported
+		case *dryRun:
+			return a.print(map[string]any{"merged": false, "dryRun": true, "needs": gate.Merge, "why": human,
+				"proposal": proposal, "identity": identity})
 		default:
 			if d.Status != "pending" || d.Proposal != proposal {
 				if d.ProposalID, err = s.ProposeGate(ctx, t.ID, gate.Merge, proposal); err != nil {
@@ -745,7 +774,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	approval := review.ApproveBody(in.Round)
 	if *dryRun {
 		return a.print(map[string]any{"merged": false, "dryRun": true, "subject": subject, "approval": approval,
-			"approvedByHuman": approvedByHuman})
+			"approvedByHuman": approvedByHuman, "identity": identity})
 	}
 	// Se registra la intención antes de tocar GitHub: si un sync ve el PR
 	// mergeado antes de que esto termine, sabe que fue la squad.
@@ -775,7 +804,7 @@ func (a app) prMerge(ctx context.Context, args []string) error {
 	if err := finishMerge(ctx, c, s, t, after, approvedByHuman); err != nil {
 		return err
 	}
-	return a.print(map[string]any{"merged": true, "subject": subject, "approvedByHuman": approvedByHuman, "url": pr.URL})
+	return a.print(map[string]any{"merged": true, "subject": subject, "approvedByHuman": approvedByHuman, "identity": identity, "url": pr.URL})
 }
 
 func (a app) prMetrics(ctx context.Context, args []string) error {
@@ -880,29 +909,41 @@ func (a app) prMetrics(ctx context.Context, args []string) error {
 	return a.print(out)
 }
 
-// spend es lo gastado por una tarea: los pasos con costo declarado más el
-// consumo leído de los registros, valorizado con pricing. unpriced lista
-// los modelos sin precio, que no suman.
-func spend(ctx context.Context, c *config.Config, s *store.Store, t store.Task) (float64, []string, error) {
-	total, err := s.TaskCost(ctx, t.ID)
-	if err != nil {
-		return 0, nil, err
+// taskSpend es lo que lleva gastado una tarea.
+type taskSpend struct {
+	CostUSD  float64  // pasos declarados más el consumo de los modelos con precio
+	Tokens   int64    // tokens nuevos de todos sus agentes (entrada sin caché más salida)
+	Unpriced []string // modelos sin precio en pricing: no suman a CostUSD
+	Grants   int      // ampliaciones de presupuesto que aprobó el humano
+}
+
+// spend suma lo que lleva gastado la tarea según la base. Para incluir lo que
+// los agentes gastaron desde el último sq usage scan, llama antes a
+// refreshUsage.
+func spend(ctx context.Context, c *config.Config, s *store.Store, t store.Task) (taskSpend, error) {
+	var out taskSpend
+	var err error
+	if out.CostUSD, err = s.TaskCost(ctx, t.ID); err != nil {
+		return out, err
+	}
+	if out.Grants, err = s.Approvals(ctx, t.ID, gate.Budget); err != nil {
+		return out, err
 	}
 	rows, err := s.Usage(ctx, t.Ref)
 	if err != nil {
-		return 0, nil, err
+		return out, err
 	}
-	var unpriced []string
 	for _, r := range rows {
+		out.Tokens += r.InputTokens + r.OutputTokens
 		cost, ok := c.Cost(r.Model, r.InputTokens, r.CachedTokens, r.OutputTokens)
 		if !ok {
-			if !slices.Contains(unpriced, r.Model) {
-				unpriced = append(unpriced, r.Model)
+			if !slices.Contains(out.Unpriced, r.Model) {
+				out.Unpriced = append(out.Unpriced, r.Model)
 			}
 			continue
 		}
-		total += cost
+		out.CostUSD += cost
 	}
-	slices.SortFunc(unpriced, cmp.Compare)
-	return total, unpriced, nil
+	slices.SortFunc(out.Unpriced, cmp.Compare)
+	return out, nil
 }

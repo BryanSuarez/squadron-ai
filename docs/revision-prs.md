@@ -25,9 +25,10 @@ dev: preparar-pr ─► PR listo, con la tarea de Linear, pide revisión al tech
 
 | Regla | Dónde |
 |---|---|
+| Solo revisa la instalación del tech lead (`review.enabled: true`). En la de un dev, `sq pr sync`, `show`, `verdict`, `post` y `merge` se niegan sin consultar GitHub, aunque le pidan revisión | `loadReviewConfig` |
 | Nada se publica, aprueba ni mergea sin pasar por `sq pr post` o `sq pr merge` | skill + rol |
 | Un veredicto solo cuenta contra un **encargo** que sq creó al delegar: proveedor, modelo y commit salen del encargo; un resultado sobre un commit viejo se rechaza | `prVerdict` |
-| Hacen falta veredictos de **dos proveedores distintos** sobre el **mismo commit** | `review.RoundFor` |
+| Hacen falta veredictos de **dos familias de proveedor distintas** sobre el **mismo commit**: tu Codex personal y el del hub cuentan como una sola | `review.RoundFor` |
 | Un commit nuevo abre otra ronda: una aprobación vieja no sirve para mergear | `review.MergeCheck` |
 | No se publica ni se mergea con checks en rojo o en curso, conflictos o en borrador | `review.Preconditions` |
 | Cada decisión del humano queda atada al id de la propuesta que vio; si cambió, se rechaza | `store.DecideGate` |
@@ -53,6 +54,9 @@ sq pr merge -task N [-dry-run]   # approve + squash and merge
 sq pr metrics [-since 720h]
 ```
 
+Solo funcionan con `review.enabled: true` (la instalación del tech lead);
+`sq pr metrics` es de solo lectura y corre en cualquiera.
+
 Cada salida es JSON. `next` dice el paso siguiente: `review`, `post`,
 `merge`, `ask_human`, `wait_ci`, `wait_author` o `closed`.
 
@@ -65,20 +69,28 @@ Cada salida es JSON. `next` dice el paso siguiente: `review`, `post`,
 2. Cuando `sq trust` sugiera subir el nivel de `review` (10 decisiones seguidas
    sin rechazos), cambia a `review.mode: publish`: los cambios pedidos salen
    directo. Los desacuerdos y los comentarios libres siguen pasando por ti.
-3. Con `task_types.review.autonomy: 2`, la squad mergea sola los PRs de riesgo
-   bajo. Los de riesgo alto siempre pasan por ti.
+3. Con `task_types.review.autonomy: 2` y una cuenta de servicio
+   (`review.bot_token_env`), la squad mergea sola los PRs de riesgo bajo. Los
+   de riesgo alto siempre pasan por ti.
 
 ## Identidad en GitHub
 
 Por defecto todo sale con tu cuenta de `gh`, con el prefijo
-`🤖 Revisión automatizada (SquadronAI)`. Para que los comentarios salgan de una
-cuenta de servicio, crea un token para ella, guárdalo en una variable de
-entorno y apúntala en `review.bot_token_env`. Aprobar y mergear siempre usa tu
-cuenta: la responsabilidad del merge es humana.
+`🤖 Revisión automatizada (SquadronAI)`. Para que salga de una cuenta de
+servicio, crea un token para ella, guárdalo en una variable de entorno y
+apúntala en `review.bot_token_env`: con ella se publican las revisiones, se
+aprueba y se mergea.
+
+Sin cuenta de servicio, `sq pr merge` nunca aprueba ni mergea sin que
+autorices la compuerta `merge`, aunque el nivel de autonomía sea 2: la
+aprobación saldría a tu nombre y contaría para la protección de la rama como
+si tú hubieras revisado.
 
 ## Disparo automático
 
-La revisión arranca sola cuando alguien te pide revisión, sin que abras nada.
+La revisión arranca sola cuando alguien le pide revisión al tech lead, sin
+que abra nada. Que le pidan revisión a otro dev no la detona: en su
+instalación la revisión está apagada y no tiene este disparo.
 
 ```
 GitHub: piden revisión a @tu-usuario
@@ -104,6 +116,10 @@ Cuando el autor corrige y pulsa **Re-request review**, GitHub vuelve a enviar
 ### Configurarlo (una vez por tech lead)
 
 Requiere T3 Connect activado en T3 Code: sin él, T3 no entrega URL de webhook.
+
+Antes, enciende la revisión en tu instalación: `review.enabled: true` en tu
+`~/.squadron/squadron.yaml` (o créalo con `sq config init -tech-lead`).
+`sq doctor` debe mostrar `review` encendida.
 
 1. Genera el secreto con permisos privados:
 
@@ -175,4 +191,12 @@ apruebas cuando lo abras.
   saque de los revisores pedidos.
 - `sq` no distingue quién corre `sq gate approve`: la regla de citar al humano
   la cumple la skill.
-- Sin precios en `pricing`, el tope de gasto no ve el consumo de los modelos.
+- `review.enabled` es una regla de cada instalación, no un permiso: evita que
+  la máquina de un dev revise por descuido o por una tarea programada, pero un
+  dev puede encenderla en su propio archivo. Lo que impide un merge sin el
+  tech lead sigue siendo la protección de ramas de GitHub.
+- La familia es el driver de T3, no el modelo: si agregas a un perfil un
+  candidato de opencode que corre un modelo de OpenAI, sq lo cuenta como otra
+  familia que codex.
+- Sin precios en `pricing` rige solo el tope en tokens
+  (`policy.task_budget_tokens`); el de dólares no ve el consumo de los modelos.

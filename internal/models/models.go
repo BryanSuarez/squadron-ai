@@ -5,6 +5,16 @@
 // "proveedor/modelo@esfuerzo" (el esfuerzo es opcional). Se usa el primero
 // que esté disponible; así, agregar un proveedor nuevo es habilitarlo en T3
 // y sumar una línea al perfil.
+//
+// El proveedor de un candidato puede ser un driver de T3 (claudeAgent,
+// codex…) o una instancia concreta (claudeHub). Un driver vale para todas
+// sus instancias: cada dev las nombra distinto (la cuenta personal, el hub),
+// y el mismo squadron.yaml tiene que servirles a todos. El orden lo decide
+// Constraints.Prefer. Una instancia concreta fija esa y ninguna otra.
+//
+// La familia de una instancia es su driver: claudeHub y claudeAgent son la
+// misma familia. La revisión cruzada compara familias, no instancias, para
+// que un modelo no revise su propio código desde otra cuenta.
 package models
 
 import (
@@ -96,7 +106,9 @@ type Skip struct {
 type Resolution struct {
 	Target    Target    `json:"target"`
 	Candidate Candidate `json:"-"`
-	Skipped   []Skip    `json:"skipped,omitempty"`
+	// Family es la familia de la instancia elegida (su driver en T3).
+	Family  string `json:"family,omitempty"`
+	Skipped []Skip `json:"skipped,omitempty"`
 }
 
 // ErrNoCandidate indica que ningún candidato del perfil está disponible.
@@ -107,9 +119,14 @@ var effortOptionIDs = []string{"effort", "reasoningEffort"}
 
 // Constraints filtra los candidatos de un perfil.
 type Constraints struct {
-	// Avoid descarta un proveedor: así un revisor nunca es del mismo
-	// proveedor que escribió el código.
-	Avoid string
+	// Avoid descarta familias de proveedor: así un revisor nunca es de la
+	// misma familia que escribió el código. Acepta instancias (codexHub) o
+	// drivers (codex): los dos descartan todas las instancias de codex.
+	Avoid []string
+	// Prefer ordena las instancias cuando un candidato nombra un driver: las
+	// de esta lista van primero y en este orden; después, la instancia que se
+	// llama igual que el driver, y al final las demás.
+	Prefer []string
 	// Effort reemplaza el esfuerzo de todos los candidatos, por ejemplo para
 	// planificar una tarea mediana con "high" en vez de "xhigh".
 	Effort string
@@ -122,6 +139,10 @@ type Constraints struct {
 // Resolve devuelve el primer candidato disponible que cumple las restricciones.
 func (cat *Catalog) Resolve(candidates []string, cons Constraints) (Resolution, error) {
 	var res Resolution
+	avoid := make([]string, 0, len(cons.Avoid))
+	for _, a := range cons.Avoid {
+		avoid = append(avoid, cat.Family(a))
+	}
 	for _, raw := range candidates {
 		c, err := ParseCandidate(raw)
 		if err != nil {
@@ -130,31 +151,78 @@ func (cat *Catalog) Resolve(candidates []string, cons Constraints) (Resolution, 
 		if cons.Effort != "" {
 			c.Effort = cons.Effort
 		}
-		target, reason := cat.match(c, cons)
-		if reason != "" {
+		instances := cat.instances(c.Provider, cons.Prefer)
+		if len(instances) == 0 {
+			reason := "proveedor no configurado en T3"
+			if slices.Contains(avoid, cat.Family(c.Provider)) {
+				reason = "es la familia de proveedor que hay que evitar"
+			}
 			res.Skipped = append(res.Skipped, Skip{Candidate: raw, Reason: reason})
 			continue
 		}
-		res.Target, res.Candidate = target, c
-		return res, nil
+		for _, p := range instances {
+			target, reason := cat.match(p, c, cons, avoid)
+			if reason != "" {
+				if len(instances) > 1 || p.ID != c.Provider {
+					reason = p.ID + ": " + reason
+				}
+				res.Skipped = append(res.Skipped, Skip{Candidate: raw, Reason: reason})
+				continue
+			}
+			res.Target, res.Candidate, res.Family = target, c, cat.Family(p.ID)
+			return res, nil
+		}
 	}
 	return res, ErrNoCandidate
 }
 
-func (cat *Catalog) match(c Candidate, cons Constraints) (Target, string) {
-	if c.Provider == cons.Avoid {
-		return Target{}, "es el proveedor que hay que evitar"
+// Family devuelve la familia de una instancia de T3: su driver. Un nombre que
+// no está en el catálogo es su propia familia, así que un driver (codex) es
+// la familia de todas sus instancias aunque ninguna se llame así.
+func (cat *Catalog) Family(instance string) string {
+	if instance == "" {
+		return ""
+	}
+	for _, p := range cat.Providers {
+		if p.ID == instance && p.DriverKind != "" {
+			return p.DriverKind
+		}
+	}
+	return instance
+}
+
+// instances devuelve las instancias que sirven para el proveedor de un
+// candidato, en el orden en que se prueban. Un driver vale para todas sus
+// instancias; cualquier otro nombre, solo para la instancia que se llama así.
+func (cat *Catalog) instances(name string, prefer []string) []Provider {
+	var out []Provider
+	for _, p := range cat.Providers {
+		if p.ID == name || p.DriverKind == name {
+			out = append(out, p)
+		}
+	}
+	rank := func(p Provider) int {
+		if i := slices.Index(prefer, p.ID); i >= 0 {
+			return i
+		}
+		if p.ID == name {
+			return len(prefer)
+		}
+		return len(prefer) + 1
+	}
+	slices.SortStableFunc(out, func(a, b Provider) int { return rank(a) - rank(b) })
+	return out
+}
+
+func (cat *Catalog) match(p Provider, c Candidate, cons Constraints, avoid []string) (Target, string) {
+	if slices.Contains(avoid, cat.Family(p.ID)) {
+		return Target{}, "es la familia de proveedor que hay que evitar"
 	}
 	for _, tool := range cons.Requires {
-		if !slices.Contains(cons.ProviderTools[c.Provider], tool) {
+		if !slices.Contains(cons.ProviderTools[p.ID], tool) {
 			return Target{}, "el proveedor no tiene " + tool
 		}
 	}
-	i := slices.IndexFunc(cat.Providers, func(p Provider) bool { return p.ID == c.Provider })
-	if i < 0 {
-		return Target{}, "proveedor no configurado en T3"
-	}
-	p := cat.Providers[i]
 	if !p.CanRunChildTask {
 		return Target{}, "proveedor deshabilitado en T3: " + strings.Join(p.Constraints, "; ")
 	}

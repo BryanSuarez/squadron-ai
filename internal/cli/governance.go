@@ -7,9 +7,12 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"time"
 
+	"github.com/BryanSuarez/squadron-ai/internal/config"
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
+	"github.com/BryanSuarez/squadron-ai/internal/store"
 	"github.com/BryanSuarez/squadron-ai/internal/usage"
 )
 
@@ -166,35 +169,68 @@ func (a app) usageScan(ctx context.Context, args []string) error {
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	home, err := os.UserHomeDir()
-	if err != nil {
-		return err
-	}
-	if *claudeDir == "" {
-		*claudeDir = filepath.Join(home, ".claude", "projects")
-	}
-	if *codexDir == "" {
-		*codexDir = filepath.Join(home, ".codex", "sessions")
-	}
-	from := time.Now().Add(-*since)
-	claude, err := usage.ScanClaude(*claudeDir, from)
-	if err != nil {
-		return err
-	}
-	codex, err := usage.ScanCodex(*codexDir, from)
-	if err != nil {
-		return err
-	}
-	recs := append(claude, codex...)
 	s, err := openStore(ctx, *dbPath)
 	if err != nil {
 		return err
 	}
 	defer s.Close()
-	if err := s.SaveUsage(ctx, recs); err != nil {
+	claude, codex, err := scanUsage(ctx, s, *claudeDir, *codexDir, time.Now().Add(-*since))
+	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"agentRuns": len(recs), "claude": len(claude), "codex": len(codex)})
+	return a.print(map[string]any{"agentRuns": claude + codex, "claude": claude, "codex": codex})
+}
+
+// scanUsage lee los registros de Claude Code y Codex modificados desde from y
+// guarda el consumo de los agentes de la squad. Una carpeta vacía es la de
+// siempre en HOME. Las instancias del hub escriben en las mismas carpetas.
+func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, from time.Time) (claude, codex int, err error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return 0, 0, err
+	}
+	if claudeDir == "" {
+		claudeDir = filepath.Join(home, ".claude", "projects")
+	}
+	if codexDir == "" {
+		codexDir = filepath.Join(home, ".codex", "sessions")
+	}
+	cl, err := usage.ScanClaude(claudeDir, from)
+	if err != nil {
+		return 0, 0, err
+	}
+	cx, err := usage.ScanCodex(codexDir, from)
+	if err != nil {
+		return 0, 0, err
+	}
+	if err := s.SaveUsage(ctx, append(cl, cx...)); err != nil {
+		return 0, 0, err
+	}
+	return len(cl), len(cx), nil
+}
+
+// checkBudget frena una delegación cuando la tarea ya pasó su presupuesto.
+// Antes lee los registros de los agentes desde que se creó la tarea: el tope
+// se compara con lo gastado de verdad, no con el último sq usage scan. Si esa
+// lectura falla, compara con lo último guardado y lo avisa en warning: un
+// registro ilegible no debe trabar a la squad.
+func checkBudget(ctx context.Context, c *config.Config, s *store.Store, t store.Task) (warning string, err error) {
+	if c.Policy.TaskBudgetTokens == 0 && c.Policy.TaskBudgetUSD == 0 {
+		return "", nil
+	}
+	if _, _, err := scanUsage(ctx, s, "", "", t.CreatedAt.Add(-time.Minute)); err != nil {
+		warning = "no se pudo leer el consumo reciente de los agentes (" + err.Error() + "): el tope se comparó con el último sq usage scan"
+	}
+	spent, err := spend(ctx, c, s, t)
+	if err != nil {
+		return warning, err
+	}
+	reasons := c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)
+	if len(reasons) == 0 {
+		return warning, nil
+	}
+	return warning, fmt.Errorf("%s: muestra al humano lo gastado (sq task show) y pide más presupuesto con sq gate propose -gate budget; cada aprobación suma otro tope",
+		strings.Join(reasons, "; "))
 }
 
 func (a app) usageReport(ctx context.Context, args []string) error {

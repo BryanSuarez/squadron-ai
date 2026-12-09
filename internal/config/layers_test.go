@@ -138,3 +138,119 @@ func TestMergeRejectsMergeKeys(t *testing.T) {
 		t.Fatalf("<< no puede perder su valor en silencio; err = %v", err)
 	}
 }
+
+func TestRedundant(t *testing.T) {
+	defaults := []byte(`version: 1
+profiles:
+  fast: [codex/gpt-6.2-astra@low]
+  code: [codex/gpt-6.2-sol@medium]
+review:
+  mode: calibration
+  issue_keys: [AI, TOK]
+pricing: {}
+`)
+	tests := []struct {
+		name string
+		user string
+		want []string
+	}{
+		{"solo comentarios", "# nada\n", nil},
+		{"version no cuenta", "version: 1\n", nil},
+		{"lo personal no se marca", "version: 1\nreview:\n  mode: publish\n", nil},
+		{"una clave repetida dentro de una sección", "review:\n  mode: calibration\n  issue_keys: [AI]\n", []string{"review.mode"}},
+		{"una sección repetida entera se nombra una vez", "profiles:\n  fast: [codex/gpt-6.2-astra@low]\n  code: [codex/gpt-6.2-sol@medium]\n", []string{"profiles"}},
+		{"una copia completa del ejemplo", string(defaults), []string{"profiles", "review", "pricing"}},
+		{"una lista con otro orden no es la misma", "review:\n  issue_keys: [TOK, AI]\n", nil},
+		{"una clave nueva no es repetida", "prefer_providers: [claudeHub]\n", nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got, err := Redundant(defaults, []byte(tt.user))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(got, tt.want) {
+				t.Fatalf("got %v, want %v", got, tt.want)
+			}
+		})
+	}
+}
+
+func TestUserTemplateRepeatsNothing(t *testing.T) {
+	got, err := Redundant(squadron.DefaultConfig, []byte(UserTemplate))
+	if err != nil || len(got) != 0 {
+		t.Fatalf("la plantilla repite %v (err %v)", got, err)
+	}
+}
+
+func TestUserFileForASquad(t *testing.T) {
+	out, err := UserFile(squadron.DefaultConfig, []string{"TOK"}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	if err := os.WriteFile(path, []byte(out), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	l, err := LoadLayered(squadron.DefaultConfig, path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Join(l.Review.IssueKeys, ",") != "TOK" || strings.Join(l.Linear.Teams, ",") != "TOK" {
+		t.Fatalf("issue_keys = %v, teams = %v", l.Review.IssueKeys, l.Linear.Teams)
+	}
+	if got, _ := Redundant(squadron.DefaultConfig, []byte(out)); len(got) != 0 {
+		t.Fatalf("repite %v", got)
+	}
+	// Las claves del equipo por defecto no se repiten en el archivo del dev.
+	same, err := UserFile(squadron.DefaultConfig, []string{"AI", "TOK", "SHA"}, false)
+	if err != nil || strings.Contains(same, "\nreview:\n") || !strings.Contains(same, "teams: [AI, TOK, SHA]") {
+		t.Fatalf("repite los valores por defecto: %v\n%s", err, same)
+	}
+	if _, err := UserFile(squadron.DefaultConfig, []string{"tok"}, false); err == nil {
+		t.Fatal("una clave en minúsculas no es de Linear")
+	}
+}
+
+// La revisión de PRs viene apagada y solo el archivo del tech lead la enciende.
+func TestUserFileForTheTechLead(t *testing.T) {
+	load := func(content string) *Loaded {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), "squadron.yaml")
+		if err := os.WriteFile(path, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		l, err := LoadLayered(squadron.DefaultConfig, path)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, content)
+		}
+		return l
+	}
+	for name, teams := range map[string][]string{
+		"sin equipos":           nil,
+		"con su equipo":         {"TOK"},
+		"con los equipos de sq": {"AI", "TOK", "SHA"},
+	} {
+		dev, err := UserFile(squadron.DefaultConfig, teams, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if load(dev).Review.Enabled {
+			t.Errorf("%s: el archivo de un dev enciende la revisión", name)
+		}
+		lead, err := UserFile(squadron.DefaultConfig, teams, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		l := load(lead)
+		if !l.Review.Enabled {
+			t.Errorf("%s: el archivo del tech lead no enciende la revisión:\n%s", name, lead)
+		}
+		if got, _ := Redundant(squadron.DefaultConfig, []byte(lead)); len(got) != 0 {
+			t.Errorf("%s: repite %v", name, got)
+		}
+		if len(teams) > 0 && strings.Join(l.Linear.Teams, ",") != strings.Join(teams, ",") {
+			t.Errorf("%s: teams = %v", name, l.Linear.Teams)
+		}
+	}
+}

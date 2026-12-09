@@ -31,7 +31,13 @@ var schemaV3 string
 //go:embed schema_v4.sql
 var schemaV4 string
 
-var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4}
+//go:embed schema_v5.sql
+var schemaV5 string
+
+//go:embed schema_v6.sql
+var schemaV6 string
+
+var migrations = []string{schemaV1, schemaV2, schemaV3, schemaV4, schemaV5, schemaV6}
 
 var ErrNotFound = errors.New("no existe")
 
@@ -54,6 +60,16 @@ func Open(ctx context.Context, path string) (*Store, error) {
 	if err := s.migrate(ctx); err != nil {
 		db.Close()
 		return nil, fmt.Errorf("migrar %s: %w", path, err)
+	}
+	// La base guarda tareas, citas del humano y revisiones: solo para el
+	// dueño. SQLite la crea con la umask; se cierra aunque ya existiera.
+	for _, p := range []string{path, path + "-wal", path + "-shm"} {
+		if info, err := os.Stat(p); err == nil && info.Mode().Perm()&0o077 != 0 {
+			if err := os.Chmod(p, 0o600); err != nil {
+				db.Close()
+				return nil, fmt.Errorf("dejar privada %s: %w", p, err)
+			}
+		}
 	}
 	return s, nil
 }
@@ -114,6 +130,11 @@ func (s *Store) AddTask(ctx context.Context, kind task.Kind, ref, title, repo st
 	}
 	t, err := s.taskBy(ctx, s.db, "ref = ?", ref)
 	return t, n == 1, err
+}
+
+// TaskByRef busca una tarea por su referencia (AI-611 u owner/repo#45).
+func (s *Store) TaskByRef(ctx context.Context, ref string) (Task, error) {
+	return s.taskBy(ctx, s.db, "ref = ?", ref)
 }
 
 func (s *Store) Task(ctx context.Context, id int64) (Task, error) {

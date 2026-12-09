@@ -61,15 +61,31 @@ func (f *fakeGH) called(prefix string) bool {
 }
 
 type prEnv struct {
-	t  *testing.T
-	gh *fakeGH
-	db string
+	t   *testing.T
+	gh  *fakeGH
+	db  string
+	cfg string // vacío = la del tech lead: el ejemplo con la revisión encendida
+}
+
+// techLeadConfig escribe el squadron.yaml de un tech lead: solo enciende la
+// revisión de PRs sobre los valores por defecto.
+func techLeadConfig(t *testing.T) string {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	if err := os.WriteFile(path, []byte("version: 1\nreview:\n  enabled: true\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	return path
 }
 
 func (e prEnv) sq(stdin string, args ...string) cmdResult {
 	e.t.Helper()
 	var out, errOut bytes.Buffer
-	args = append(args, "-config", exampleConfig, "-db", e.db)
+	cfg := e.cfg
+	if cfg == "" {
+		cfg = techLeadConfig(e.t)
+	}
+	args = append(args, "-config", cfg, "-db", e.db)
 	code := runWith(context.Background(), args, strings.NewReader(stdin), &out, &errOut, e.gh.run)
 	return cmdResult{code, out.String(), errOut.String()}
 }
@@ -121,6 +137,45 @@ func (e prEnv) review(first, second string) {
 	a2, _ := e.delegate(p1)
 	e.ok(first, "pr", "verdict", "-assignment", fmt.Sprint(a1))
 	e.ok(second, "pr", "verdict", "-assignment", fmt.Sprint(a2))
+}
+
+// Con el hub y la cuenta personal habilitados, el segundo revisor no puede
+// ser el mismo proveedor desde la otra cuenta: la revisión cruzada compara
+// familias, no instancias.
+func TestPRReviewCrossesFamiliesNotInstances(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	briefs := filepath.Join(t.TempDir(), "briefs")
+	hub := "../models/testdata/capabilities_hub.json"
+	delegate := func(avoid ...string) (map[string]any, map[string]any) {
+		t.Helper()
+		args := append([]string{"delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", hub, "-brief-dir", briefs}, avoid...)
+		out := e.ok("", args...)
+		return out, out["assignment"].(map[string]any)
+	}
+
+	// prefer_providers pone el hub primero.
+	out1, a1 := delegate()
+	if a1["provider"] != "codexHub" || a1["family"] != "codex" || out1["family"] != "codex" {
+		t.Fatalf("primer revisor = %v (familia %v)", a1, out1["family"])
+	}
+	// Sin -avoid, el segundo revisor sale solo de la otra familia: la del
+	// primero tiene un encargo pendiente sobre este commit.
+	out2, a2 := delegate()
+	if a2["provider"] != "claudeHub" || a2["family"] != "claudeAgent" || fmt.Sprint(out2["avoided"]) != "[codex]" {
+		t.Fatalf("segundo revisor = %v (evitó %v)", a2, out2["avoided"])
+	}
+	// Un -avoid explícito manda, y evitar codexHub evita también la cuenta
+	// personal de Codex.
+	if _, a3 := delegate("-avoid", "codexHub"); a3["provider"] != "claudeHub" {
+		t.Fatalf("con -avoid codexHub = %v", a3)
+	}
+
+	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a1["id"]))
+	v := e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(a2["id"]))
+	if d := v["round"].(map[string]any)["decision"]; d != "approve" {
+		t.Fatalf("decision = %v, want approve", d)
+	}
 }
 
 func reviewerSays(verdict string, findings string) string {
@@ -387,5 +442,102 @@ func TestPRSyncReopensClosedPRs(t *testing.T) {
 	e.gh.state = "OPEN"
 	if n := e.next(); n != "review" {
 		t.Fatalf("next = %s", n)
+	}
+}
+
+// Con autonomía 2, sq mergea solo con una cuenta de servicio. Con la cuenta
+// del humano pide su autorización: la aprobación saldría a su nombre.
+func TestPRMergeNeverApprovesAsTheHumanAlone(t *testing.T) {
+	dir := t.TempDir()
+	cfg := filepath.Join(dir, "squadron.yaml")
+	autonomous := `version: 1
+task_types:
+  review:
+    description: Revisar el PR de un colaborador del equipo.
+    roles: [team-pr-reviewer, reviewer, security, mentor]
+    autonomy: 2
+review:
+  enabled: true
+  mode: publish
+  bot_token_env: SQ_TEST_BOT_TOKEN
+`
+	if err := os.WriteFile(cfg, []byte(autonomous), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(dir, "sq.db"), cfg: cfg}
+	e.ok("", "pr", "sync")
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
+
+	t.Setenv("SQ_TEST_BOT_TOKEN", "")
+	// -dry-run cuenta qué haría sin proponer nada.
+	dry := e.ok("", "pr", "merge", "-task", "1", "-dry-run")
+	if dry["needs"] != "merge" || dry["proposalId"] != nil {
+		t.Fatalf("dry-run = %v", dry)
+	}
+	if st := e.ok("", "gate", "status", "-task", "1"); len(st["status"].(map[string]any)) != 0 {
+		t.Fatalf("el dry-run no propone compuertas: %v", st)
+	}
+	merge := e.ok("", "pr", "merge", "-task", "1")
+	if merge["needs"] != "merge" || !strings.Contains(fmt.Sprint(merge["why"]), "saldría a tu nombre") || e.gh.called("pr merge") {
+		t.Fatalf("sin bot = %v", merge)
+	}
+
+	t.Setenv("SQ_TEST_BOT_TOKEN", "token-de-prueba")
+	merge = e.ok("", "pr", "merge", "-task", "1")
+	if merge["merged"] != true || merge["approvedByHuman"] != false || merge["identity"] != "bot" {
+		t.Fatalf("con bot = %v", merge)
+	}
+}
+
+// Un revisor que nunca dio veredicto no traba la ronda: si con su encargo
+// pendiente no queda otra familia, sq lo ignora y lo dice.
+func TestPRStalePendingAssignmentDoesNotBlock(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	briefs := filepath.Join(t.TempDir(), "briefs")
+	hub := "../models/testdata/capabilities_hub.json"
+	delegate := func() map[string]any {
+		t.Helper()
+		return e.ok("", "delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", hub, "-brief-dir", briefs)
+	}
+	delegate() // codexHub: queda bloqueado y nunca responde
+	second := delegate()["assignment"].(map[string]any)
+	e.ok(reviewerSays("approve", ""), "pr", "verdict", "-assignment", fmt.Sprint(second["id"]))
+
+	third := delegate()
+	if third["family"] != "codex" || third["note"] == nil {
+		t.Fatalf("tercer revisor = %v", third)
+	}
+}
+
+// La revisión la detona solo el tech lead. En la instalación de un dev (los
+// valores por defecto) ningún comando que revisa hace nada: no consulta
+// GitHub, no crea la base y dice a quién pedirle la revisión.
+func TestPRReviewOnlyRunsForTheTechLead(t *testing.T) {
+	dir := t.TempDir()
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(dir, "sq.db"), cfg: exampleConfig}
+	for _, args := range [][]string{
+		{"pr", "sync"},
+		{"pr", "show", "-task", "1"},
+		{"pr", "verdict", "-assignment", "1"},
+		{"pr", "post", "-task", "1"},
+		{"pr", "merge", "-task", "1"},
+	} {
+		r := e.sq("", args...)
+		if r.code != 1 || !strings.Contains(r.stderr, "apagada") || !strings.Contains(r.stderr, "tech lead") {
+			t.Fatalf("sq %v: code %d: %s", args, r.code, r.stderr)
+		}
+	}
+	if len(e.gh.calls) != 0 {
+		t.Fatalf("consultó GitHub con la revisión apagada: %v", e.gh.calls)
+	}
+	if _, err := os.Stat(e.db); !os.IsNotExist(err) {
+		t.Fatalf("creó la base con la revisión apagada: %v", err)
+	}
+
+	// El tech lead la enciende en su squadron.yaml y la cola aparece.
+	e.cfg = techLeadConfig(t)
+	if out := e.ok("", "pr", "sync"); len(out["queue"].([]any)) != 1 {
+		t.Fatalf("cola del tech lead: %v", out)
 	}
 }

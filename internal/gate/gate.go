@@ -31,9 +31,13 @@ const (
 	Merge Gate = "merge"
 	// Deploy: desplegar.
 	Deploy Gate = "deploy"
+	// Budget: seguir trabajando en una tarea que pasó su tope de tokens o de
+	// dólares. Nunca se exige de entrada: sq la pide cuando el gasto pasa el
+	// tope, y cada aprobación suma otro tope completo.
+	Budget Gate = "budget"
 )
 
-var all = []Gate{Understanding, Plan, Delivery, Publish, Merge, Deploy}
+var all = []Gate{Understanding, Plan, Delivery, Publish, Merge, Deploy, Budget}
 
 func Parse(s string) (Gate, error) {
 	g := Gate(s)

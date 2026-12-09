@@ -35,14 +35,26 @@ modelo. Cada perfil es una lista de candidatos en orden; `sq` usa el primero
 que T3 tenga habilitado. Agregar un proveedor = habilitarlo en T3 + una línea
 en `squadron.yaml`.
 
+Un candidato nombra un **driver** de T3 (`claudeAgent`, `codex`), no una
+cuenta: vale para tu cuenta personal y para el hub, así que el mismo archivo
+sirve en la máquina de cada dev. `prefer_providers` decide qué instancia va
+primero (por defecto el hub: `claudeHub`, `codexHub`). Para fijar una
+instancia, escribe su nombre (`claudeHub/claude-opus-5-5`).
+
 ```sh
 # El tech lead le pasa a sq el catálogo de orchestrator_capabilities de T3
 sq models resolve -role developer < catalogo.json
-# → {"target": {"providerInstanceId": "codex", "model": "gpt-6.2-sol", ...}}
+# → {"target": {"providerInstanceId": "codexHub", "model": "gpt-6.2-sol", ...}, "family": "codex"}
 
-# Revisión cruzada: nunca el mismo proveedor que escribió el código
-sq models resolve -role reviewer -avoid codex < catalogo.json
+# Revisión cruzada: nunca la misma familia que escribió el código. Evitar
+# codexHub evita también tu Codex personal.
+sq models resolve -role reviewer -avoid codexHub < catalogo.json
 ```
+
+Dentro de una tarea no hace falta `-avoid`: `sq delegate` registra a quién
+encargó cada rol, y el `reviewer` evita solo las familias que hicieron los
+encargos de los roles que revisa (`checks`). En los PRs del equipo, el segundo
+revisor sale solo de la familia que no revisó todavía.
 
 ### El escuadrón
 
@@ -62,6 +74,11 @@ Detalle de cada uno en [`squadron.example.yaml`](squadron.example.yaml).
 entornos protegidos, planes de tareas grandes, cambios irreversibles, rutas
 sensibles (migraciones, infra, secretos), PRs muy grandes o sin tarea, gasto
 sobre el tope, demasiadas rondas de revisión o desacuerdo entre revisores.
+
+El tope de gasto se mide en tokens (`policy.task_budget_tokens`, 2 M por
+tarea por defecto) y no necesita precios. `sq delegate` lee los registros de
+los agentes antes de cada encargo y, si la tarea pasó el tope, no delega más
+hasta que apruebes la compuerta `budget`; cada aprobación suma otro tope.
 
 ```sh
 sq policy check -action merge -issue AI-12 -lines 120 -files src/a.go,db/migrations/002.sql
@@ -103,9 +120,15 @@ sq step add
 sq skills install [-only NOMBRE]               skills para Claude y Codex
 sq pr sync | show | verdict | post | merge | metrics
                                                revisión de los PRs del equipo
+sq linear issue | mine | sweep                 Linear directo con tu API key (solo lectura)
 ```
 
 ### Revisión de los PRs del equipo
+
+Cualquier dev usa `sq` para sus tareas y sus PRs; la revisión la detona solo
+el tech lead de la squad, cuando le piden revisión. Por eso viene apagada y
+la enciende él en su `squadron.yaml` (`review.enabled: true`, o
+`sq config init -tech-lead`): en la máquina de un dev `sq pr` no revisa nada.
 
 `sq pr sync` arma la cola de PRs que piden tu revisión y dice qué sigue con
 cada uno. Dos revisores de proveedores distintos dan su veredicto
@@ -167,6 +190,10 @@ herramientas por proveedor y skills (`squadron-tech-lead`,
 - **Niveles de autonomía** por tipo (0 copiloto, 1 supervisado, 2 autónomo) y
   `sq trust`, que sugiere subir o bajar el nivel según las correcciones
   registradas. Nunca cambia el nivel solo.
+- **Linear directo** (`sq linear issue | mine | sweep`): lee tareas con tu API
+  key personal sin gastar tokens de un agente; `sweep` dice qué tickets tuyos
+  son nuevos para la squad y [`templates/t3/sq-barrido`](templates/t3/sq-barrido)
+  solo despierta a T3 cuando los hay.
 - **Consumo real** (`sq usage scan | report`): tokens y minutos por tarea, rol
   y modelo, leídos de los registros de Claude Code y Codex.
 - **Encargos en archivo**: `sq delegate` deja el encargo en
@@ -190,11 +217,20 @@ del humano; `sq` no puede distinguir quién ejecutó el comando.
   revisión cruzada.
 - **Modo calibración**: cada revisión te llega como borrador y se publica solo
   el texto que apruebes (compuerta `publish`).
-- **Costo real** con `pricing`, para que el tope de gasto valga; **métricas**
+- **Tope de gasto en tokens** que frena `sq delegate` sin necesidad de
+  precios; con `pricing`, también en dólares. **Métricas**
   (`sq pr metrics`) de cuánto te libera la squad.
 - **Kit para el equipo**: `preparar-pr` instalable en cada repo
   (`sq skills install -only`), plantilla de PR y primera revisión IA en CI
   ([`templates/github`](templates/github)).
+
+**Robustez para cualquier squad (hecho):** familias de proveedor (el hub y tu
+cuenta son un mismo lado en la revisión cruzada), tope de gasto en tokens,
+revisión cruzada automática dentro de cada tarea, Linear directo con
+`sq linear`, aprobación en GitHub solo con cuenta de servicio o con tu
+autorización, `sq config init -teams` y base privada (permisos 600). La
+revisión de PRs solo corre en la instalación del tech lead
+(`review.enabled`).
 
 Siguiente:
 

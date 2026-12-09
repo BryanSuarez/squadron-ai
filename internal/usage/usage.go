@@ -198,7 +198,7 @@ func ScanCodex(root string, since time.Time) ([]Record, error) {
 				rec.FinishedAt = ts(d["timestamp"])
 				rec.Calls++
 			}
-			return true
+			return seen || !decided // un registro ajeno no se lee entero
 		})
 		if err != nil {
 			return nil, err

@@ -19,8 +19,13 @@ type Policy struct {
 	SensitivePaths []string `yaml:"sensitive_paths"`
 	// Un PR más grande que esto se revisa con humano.
 	MaxChangedLines int `yaml:"max_changed_lines"`
-	// Tope de gasto en modelos por tarea, en dólares.
+	// Tope de gasto en modelos por tarea, en dólares. Solo cuenta los
+	// modelos con precio en pricing.
 	TaskBudgetUSD float64 `yaml:"task_budget_usd"`
+	// Tope de tokens nuevos por tarea, sumando todos sus agentes: entrada sin
+	// caché (incluye la escritura de caché) más salida. La lectura de caché
+	// no cuenta: cuesta una fracción. Funciona sin precios.
+	TaskBudgetTokens int64 `yaml:"task_budget_tokens"`
 	// Rondas de revisión antes de escalar.
 	MaxReviewRounds int `yaml:"max_review_rounds"`
 	// Tamaños de tarea cuyo plan aprueba el humano (S, M, L, XL).
@@ -46,6 +51,8 @@ type Change struct {
 	ChangedLines int      // merge
 	LinkedIssue  string   // merge: tarea de Linear enlazada
 	CostUSD      float64  // gasto acumulado de la tarea
+	Tokens       int64    // tokens nuevos acumulados de la tarea
+	BudgetGrants int      // ampliaciones de presupuesto que aprobó el humano
 	ReviewRound  int
 	Disagreement bool // los revisores no coinciden
 	Irreversible bool // borrados, migraciones destructivas
@@ -70,7 +77,7 @@ func (p Policy) Validate() error {
 			errs = append(errs, fmt.Errorf("policy.plan_approval_sizes: %q no es S, M, L ni XL", s))
 		}
 	}
-	if p.MaxChangedLines < 0 || p.TaskBudgetUSD < 0 || p.MaxReviewRounds < 0 {
+	if p.MaxChangedLines < 0 || p.TaskBudgetUSD < 0 || p.TaskBudgetTokens < 0 || p.MaxReviewRounds < 0 {
 		errs = append(errs, errors.New("policy: los límites no pueden ser negativos"))
 	}
 	return errors.Join(errs...)
@@ -105,9 +112,7 @@ func (p Policy) Evaluate(c Change) Decision {
 	if c.Irreversible {
 		add("el cambio no se puede revertir")
 	}
-	if p.TaskBudgetUSD > 0 && c.CostUSD > p.TaskBudgetUSD {
-		add("la tarea gastó US$%.2f (tope US$%.2f)", c.CostUSD, p.TaskBudgetUSD)
-	}
+	reasons = append(reasons, p.OverBudget(c.Tokens, c.CostUSD, c.BudgetGrants)...)
 	if p.MaxReviewRounds > 0 && c.ReviewRound > p.MaxReviewRounds {
 		add("van %d rondas de revisión (tope %d)", c.ReviewRound, p.MaxReviewRounds)
 	}
@@ -115,6 +120,21 @@ func (p Policy) Evaluate(c Change) Decision {
 		add("los revisores no se ponen de acuerdo")
 	}
 	return Decision{Escalate: len(reasons) > 0, Reasons: reasons}
+}
+
+// OverBudget dice por qué una tarea pasó su presupuesto; vacío si no lo
+// pasó. Cada ampliación que aprobó el humano (compuerta budget) suma otro
+// tope completo.
+func (p Policy) OverBudget(tokens int64, usd float64, grants int) []string {
+	n := int64(max(grants, 0)) + 1
+	var out []string
+	if limit := p.TaskBudgetTokens * n; limit > 0 && tokens > limit {
+		out = append(out, fmt.Sprintf("la tarea gastó %d tokens (tope %d)", tokens, limit))
+	}
+	if limit := p.TaskBudgetUSD * float64(n); limit > 0 && usd > limit {
+		out = append(out, fmt.Sprintf("la tarea gastó US$%.2f (tope US$%.2f)", usd, limit))
+	}
+	return out
 }
 
 func (p Policy) sensitiveFiles(files []string) []string {

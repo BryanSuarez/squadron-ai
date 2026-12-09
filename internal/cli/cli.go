@@ -33,7 +33,9 @@ Uso:
   sq version
   sq doctor                                  revisa la instalación y dice cómo arreglarla
   sq update [-check]                         instala la última versión publicada
-  sq config init                             crea tu squadron.yaml (solo lo personal)
+  sq config init [-teams TOK,SHA] [-tech-lead]
+                                             crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
+                                             -tech-lead enciende la revisión de PRs
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
@@ -42,7 +44,7 @@ Uso:
   sq task show -id N
   sq task classify -id N -type TIPO -note POR_QUE   tipo de entregable (report, code, bug…)
   sq task move -id N -to ESTADO [-note TEXTO]       respeta las compuertas
-  sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | publish | merge | deploy
+  sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | publish | merge | deploy | budget
   sq gate approve|reject -task N -gate G -quote "palabras del humano"
   sq gate status -task N
   sq usage scan [-since 48h]                 lee el consumo de Claude y Codex
@@ -56,7 +58,7 @@ Uso:
   sq result check -role R [-input F|-]       valida la respuesta de un agente
   sq skills install [-claude-dir D] [-codex-dir D] [-only NOMBRE] [-force]
 
-Revisión de los PRs del equipo:
+Revisión de los PRs del equipo (solo el tech lead: review.enabled: true en su squadron.yaml):
   sq pr sync                                 trae los PRs que piden tu revisión y arma la cola
   sq pr show -task N [-refresh]              foto del PR, ronda y próximo paso
   sq pr verdict -assignment A [-input F|-]
@@ -64,6 +66,11 @@ Revisión de los PRs del equipo:
   sq pr post -task N [-message F] [-dry-run] publica los cambios pedidos (o un comentario)
   sq pr merge -task N [-dry-run]             aprueba y hace squash and merge si las reglas lo permiten
   sq pr metrics [-since 720h]                cuánto te libera la squad
+
+Linear (solo lectura, con tu API key personal):
+  sq linear issue -id AI-611 [-comments]     la tarea completa
+  sq linear mine [-state S1,S2] [-team AI]   tus tareas asignadas (por defecto, las abiertas)
+  sq linear sweep [-state S] [-team AI]      tus tareas que sq aún no tiene (newCount)
 
 Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
 `
@@ -176,6 +183,12 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.prMerge(ctx, rest)
 	case "pr metrics":
 		return a.prMetrics(ctx, rest)
+	case "linear issue":
+		return a.linearIssue(ctx, rest)
+	case "linear mine":
+		return a.linearMine(ctx, rest)
+	case "linear sweep":
+		return a.linearSweep(ctx, rest)
 	}
 	return fmt.Errorf("%w: comando %q desconocido", errUsage, cmd)
 }
@@ -260,8 +273,14 @@ func (a app) configValidate(args []string) error {
 func (a app) configInit(args []string) error {
 	fs := flags("config init")
 	dest := fs.String("path", "", "dónde crear squadron.yaml; vacío = ~/.squadron/squadron.yaml")
+	teams := fs.String("teams", "", "claves de equipo de Linear de tu squad, separadas por coma (TOK,SHA)")
+	techLead := fs.Bool("tech-lead", false, "eres el tech lead de la squad: enciende la revisión de los PRs en los que te piden revisión")
 	if err := parse(fs, args); err != nil {
 		return err
+	}
+	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead)
+	if err != nil {
+		return fmt.Errorf("%w: %v", errUsage, err)
 	}
 	if *dest == "" {
 		home, err := config.Home()
@@ -280,7 +299,7 @@ func (a app) configInit(args []string) error {
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString(config.UserTemplate); err != nil {
+	if _, err := f.WriteString(content); err != nil {
 		f.Close()
 		return err
 	}
@@ -294,7 +313,7 @@ func (a app) modelsResolve(args []string) error {
 	fs := flags("models resolve")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
 	role := fs.String("role", "", "rol de la squad")
-	avoid := fs.String("avoid", "", "proveedor a evitar (el que escribió el código)")
+	avoid := fs.String("avoid", "", "proveedores a evitar (los que escribieron), separados por coma: instancia o driver; se evita toda su familia")
 	catalogPath := fs.String("catalog", "-", "JSON de orchestrator_capabilities; - = stdin")
 	if err := parse(fs, args); err != nil {
 		return err
@@ -314,7 +333,7 @@ func (a app) modelsResolve(args []string) error {
 	if err != nil {
 		return err
 	}
-	res, err := resolveRole(c, *role, r, *avoid, "", data)
+	res, err := resolveRole(c, *role, r, splitList(*avoid), "", data)
 	if err != nil {
 		return err
 	}
@@ -322,8 +341,9 @@ func (a app) modelsResolve(args []string) error {
 		Role    string        `json:"role"`
 		Kind    string        `json:"kind"`
 		Target  models.Target `json:"target"`
+		Family  string        `json:"family,omitempty"`
 		Skipped []models.Skip `json:"skipped,omitempty"`
-	}{*role, r.Kind, res.Target, res.Skipped})
+	}{*role, r.Kind, res.Target, res.Family, res.Skipped})
 }
 
 func (a app) policyCheck(ctx context.Context, args []string) error {
@@ -371,9 +391,11 @@ func (a app) policyCheck(ctx context.Context, args []string) error {
 		if err != nil {
 			return err
 		}
-		if change.CostUSD, _, err = spend(ctx, c, s, t); err != nil {
+		spent, err := spend(ctx, c, s, t)
+		if err != nil {
 			return err
 		}
+		change.CostUSD, change.Tokens, change.BudgetGrants = spent.CostUSD, spent.Tokens, spent.Grants
 	}
 	return a.print(c.Policy.Evaluate(change))
 }
@@ -457,7 +479,7 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	cost, unpriced, err := spend(ctx, c, s, t)
+	spent, err := spend(ctx, c, s, t)
 	if err != nil {
 		return err
 	}
@@ -469,8 +491,9 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": cost,
-		"unpricedModels": unpriced})
+	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": spent.CostUSD,
+		"unpricedModels": spent.Unpriced, "tokens": spent.Tokens, "budgetGrants": spent.Grants,
+		"overBudget": c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)})
 }
 
 // optionalConfig carga la configuración si existe. Los comandos que solo

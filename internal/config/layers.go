@@ -6,6 +6,9 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -126,6 +129,72 @@ func mergeNodes(base, override *yaml.Node, prefix string) error {
 	return nil
 }
 
+// Redundant devuelve las claves del archivo del usuario que repiten el valor
+// por defecto. Repetirlas no cambia nada hoy, pero congela ese valor: cuando
+// una versión nueva de sq cambia una lista (perfiles, rutas sensibles,
+// roles de un tipo de tarea), al dev no le llega. Una sección que se repite
+// entera se nombra una vez (roles), no clave por clave. version no cuenta:
+// el archivo la necesita.
+func Redundant(defaults, user []byte) ([]string, error) {
+	var b, u yaml.Node
+	if err := yaml.Unmarshal(defaults, &b); err != nil {
+		return nil, fmt.Errorf("valores por defecto: %w", err)
+	}
+	if err := yaml.Unmarshal(user, &u); err != nil {
+		return nil, err
+	}
+	if len(u.Content) == 0 || len(b.Content) == 0 ||
+		b.Content[0].Kind != yaml.MappingNode || u.Content[0].Kind != yaml.MappingNode {
+		return nil, nil
+	}
+	var out []string
+	redundantNodes(b.Content[0], u.Content[0], "", &out)
+	return out, nil
+}
+
+// redundantNodes junta en out las claves de user que repiten las de base y
+// dice si todas lo hacen.
+func redundantNodes(base, user *yaml.Node, prefix string, out *[]string) bool {
+	all := true
+	for i := 0; i+1 < len(user.Content); i += 2 {
+		key, val := user.Content[i], user.Content[i+1]
+		name := prefix + key.Value
+		j := mapIndex(base, key.Value)
+		if name == "version" {
+			continue
+		}
+		if j < 0 {
+			all = false
+			continue
+		}
+		def := base.Content[j+1]
+		if def.Kind == yaml.MappingNode && val.Kind == yaml.MappingNode && len(val.Content) > 0 {
+			var inner []string
+			if redundantNodes(def, val, name+".", &inner) {
+				*out = append(*out, name)
+			} else {
+				*out = append(*out, inner...)
+				all = false
+			}
+			continue
+		}
+		if sameValue(def, val) {
+			*out = append(*out, name)
+		} else {
+			all = false
+		}
+	}
+	return all
+}
+
+func sameValue(a, b *yaml.Node) bool {
+	var x, y any
+	if a.Decode(&x) != nil || b.Decode(&y) != nil {
+		return false
+	}
+	return reflect.DeepEqual(x, y)
+}
+
 func mapIndex(m *yaml.Node, key string) int {
 	for i := 0; i+1 < len(m.Content); i += 2 {
 		if m.Content[i].Value == key {
@@ -142,13 +211,75 @@ const UserTemplate = `# Tu configuración de SquadronAI. Escribe solo lo que qui
 # repo), y una versión nueva de sq trae sus cambios sin tocar este archivo.
 version: 1
 
-# Revisión de PRs: calibration pide tu aprobación antes de publicar cada
-# revisión; publish la publica directo.
+# Revisión de PRs: viene apagada. Solo el tech lead de la squad la enciende
+# (enabled: true), porque es a quien el equipo le pide revisión. calibration
+# pide tu aprobación antes de publicar cada revisión; publish la publica directo.
 # review:
+#   enabled: true
 #   mode: calibration
 #   issue_keys: [AI, TOK, SHA]
 
-# Precios en dólares por millón de tokens, para que el tope de gasto sea real.
+# Linear directo (sq linear): tu API key va en ~/.squadron/linear.key con
+# permisos 600, nunca en este archivo.
+# linear:
+#   sweep_states: [In Progress]
+#   teams: [AI]
+
+# Precios en dólares por millón de tokens, para que también cuente el tope en
+# dólares; el tope en tokens funciona sin precios.
 # pricing:
 #   claude-opus-5-5: {input: 0, cached: 0, output: 0}
 `
+
+var teamKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}$`)
+
+// UserFile arma el archivo inicial de un dev de una squad: con sus claves de
+// equipo de Linear, que sirven para encontrar la tarea de cada PR
+// (review.issue_keys) y para barrer sus tickets (linear.teams). techLead
+// enciende la revisión de PRs, que viene apagada: solo la corre el tech lead
+// de la squad. Sin equipos y sin techLead es UserTemplate.
+func UserFile(defaults []byte, teams []string, techLead bool) (string, error) {
+	for _, t := range teams {
+		if !teamKeyRe.MatchString(t) {
+			return "", fmt.Errorf("%q no es una clave de equipo de Linear: van en mayúsculas, como AI o TOK", t)
+		}
+	}
+	list := "[" + strings.Join(teams, ", ") + "]"
+	keys := "  issue_keys: " + list + "\n"
+	build := func(withKeys bool) string {
+		out := UserTemplate
+		review := ""
+		if techLead {
+			review += "  # Eres el tech lead: tu instalación revisa los PRs en los que te piden revisión.\n  enabled: true\n"
+		}
+		if len(teams) > 0 {
+			out += "\n# Tu squad: las claves de equipo de Linear.\n"
+			if withKeys {
+				review += keys
+			}
+		} else if techLead {
+			out += "\n"
+		}
+		if review != "" {
+			out += "review:\n" + review
+		}
+		if len(teams) > 0 {
+			out += "linear:\n  teams: " + list + "\n"
+		}
+		return out
+	}
+	out := build(true)
+	if len(teams) == 0 {
+		return out, nil
+	}
+	// Lo que coincide con los valores por defecto no se escribe: congelaría
+	// esos valores en el archivo del dev.
+	repeated, err := Redundant(defaults, []byte(out))
+	if err != nil {
+		return "", err
+	}
+	if slices.Contains(repeated, "review") || slices.Contains(repeated, "review.issue_keys") {
+		out = build(false)
+	}
+	return out, nil
+}
