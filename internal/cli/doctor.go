@@ -22,8 +22,11 @@ import (
 	"github.com/BryanSuarez/squadron-ai/internal/store"
 )
 
-// releaseRepo es donde se publican las versiones de sq.
-const releaseRepo = "BryanSuarez/squadron-ai"
+// releaseRepo es donde se publican las versiones de sq. Un fork lo cambia al
+// compilar (-ldflags "-X .../internal/cli.releaseRepo=owner/repo"), nunca en
+// la configuración: de ahí sale el binario que sq update instala y el
+// workflow cuya atestación exige.
+var releaseRepo = "BryanSuarez/squadron-ai"
 
 // Check es una verificación de sq doctor.
 type Check struct {

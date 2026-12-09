@@ -80,6 +80,24 @@ Presenta el PR, `why` y tu recomendación en pocas líneas. Casos típicos:
 - **Revisores en desacuerdo:** muestra los dos veredictos. Según lo que decida, sigue con el paso 3 o el 4.
 - **Riesgo alto** (rutas sensibles, sin tarea, sin CI, nivel de autonomía) o **sin cuenta de servicio** (la aprobación saldría a nombre del humano): es la compuerta `merge` del paso 4.
 
+## Lecciones: lo que el humano corrige
+
+Cuando el humano rechaza una revisión, la edita antes de aprobarla o te corrige («eso no es un bloqueante», «te faltó mirar X»), pregúntale si quiere guardarlo como lección. Solo si dice que sí, con sus palabras:
+
+`sq lessons add -role team-pr-reviewer -text "<qué debe hacer distinto el revisor, en una o dos frases>" -quote "<sus palabras exactas>"`
+
+Desde ahí sq la incluye sola en cada encargo de ese rol. No inventes lecciones ni las guardes sin su visto bueno. `sq lessons list` las muestra; `sq lessons retire -id N` quita la que el humano diga que ya no aplica.
+
+## Modo sombra (solo si el humano lo pide)
+
+Sirve para medir cuánto coincide la squad con el humano sin tocar un PR real. El humano te da PRs **ya cerrados** que él revisó:
+
+1. `sq pr shadow -ref owner/repo#N` crea la tarea. sq no te muestra el veredicto del humano: no lo busques en GitHub ni se lo pases a los revisores.
+2. Delega los dos revisores y registra sus veredictos igual que en el paso 2. El encargo ya les avisa que es una sombra.
+3. `sq pr shadow` (sin `-ref`) da el resultado. Preséntale al humano cada caso que no sea `agree`, con los `blockers`, y pregúntale si fue un hallazgo real o una falsa alarma; si quiere, guárdalo como lección.
+
+En una sombra `sq pr post`, `sq pr merge` y `sq pr parts` se niegan: nada llega a GitHub.
+
 ## Al terminar
 
 - `sq usage scan` y, si hace falta, `sq pr metrics`.

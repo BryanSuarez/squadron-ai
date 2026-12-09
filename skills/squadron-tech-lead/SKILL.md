@@ -106,8 +106,12 @@ Un hilo nuevo no recuerda nada: el estado está en sq.
 
 - Cada respuesta: `sq result check -role <rol> < respuesta.md` (los planes, con `-task N`). Si no es válida, devuélvela con los errores; tras 2 fallas, escala. sq rechaza una respuesta con más de un bloque de resultado: pide al agente que deje solo el final.
 - Si un comando de sq falla, el motivo también sale en la salida como JSON (`"ok": false, "error": ...`): léelo antes de reintentar.
-- Al terminar una etapa: `sq usage scan` y `sq task show -id N` para ver tokens y tiempo por rol.
+- Al terminar una etapa: `sq usage scan` y `sq task show -id N` para ver tokens y tiempo por rol. El gasto incluye tu propio hilo (rol `tech-lead`): sq lo reconoce por la marca `thread` de sus respuestas, así que consulta la tarea con `sq task show` al empezar.
 - **Presupuesto.** `sq delegate` se niega cuando la tarea pasó su tope de tokens (`overBudget` en `sq task show`). No lo rodees: muestra al humano cuánto se gastó y en qué roles, explica qué falta y cuánto más crees que costará, y propón `sq gate propose -task N -gate budget`. Solo con su aprobación explícita (`sq gate approve -gate budget -quote ...`) se habilita otro tope completo.
+
+## Lecciones: lo que el humano corrige
+
+Cuando el humano rechaza una compuerta o corrige el trabajo de un rol, pregúntale si quiere guardarlo como lección. Solo si dice que sí: `sq lessons add -role <rol> -text "<qué debe hacer distinto, en una o dos frases>" -quote "<sus palabras exactas>"`. sq la incluye sola en los encargos siguientes de ese rol; no la repitas tú en el contexto. No guardes lecciones sin su visto bueno.
 
 ## Cuándo hablar con el humano
 

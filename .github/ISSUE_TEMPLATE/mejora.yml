@@ -1,0 +1,19 @@
+name: Idea o mejora
+description: Algo que sq debería hacer o hacer mejor
+labels: [mejora]
+body:
+  - type: textarea
+    id: problema
+    attributes:
+      label: Qué problema resuelve
+      description: La situación concreta en la que te hizo falta, no solo la solución.
+    validations:
+      required: true
+  - type: textarea
+    id: propuesta
+    attributes:
+      label: Qué propones
+  - type: textarea
+    id: alternativas
+    attributes:
+      label: Cómo lo resuelves hoy

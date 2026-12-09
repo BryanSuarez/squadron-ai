@@ -29,14 +29,16 @@ profiles:
     - codex/gpt-6.2-astra@low
 
 # Instancias de T3 que se prueban primero cuando un perfil nombra un driver:
-# el hub de Evaluar antes que la cuenta personal. Si no tienes el hub, no
-# pasa nada: esas instancias no están en tu T3 y se usa la siguiente.
+# las cuentas compartidas de tu organización (un "hub") antes que la cuenta
+# personal. Si tu T3 no tiene instancias con estos nombres, no pasa nada: se
+# usa la siguiente. Si tu hub se llama distinto, pon aquí sus nombres.
 # Para la revisión cruzada, la cuenta personal y el hub de un proveedor son
 # la misma familia: Codex nunca revisa lo que escribió Codex desde otra cuenta.
 prefer_providers: [claudeHub, codexHub]
 
 # Herramientas de cada instancia de T3. Un rol con `requires` solo corre en
-# una instancia que las tenga. Linear está conectado en tu Codex personal.
+# una instancia que las tenga. Aquí se asume Linear conectado en tu Codex personal; si lo
+# tienes en otra instancia, cámbialo (sq doctor -catalog F avisa si no calza).
 provider_tools:
   codex: [linear]
 
@@ -206,7 +208,7 @@ policy:
   # caché más salida (la lectura de caché no cuenta). sq delegate lee los
   # registros de los agentes y no delega más si la tarea lo pasó: hace falta
   # que el humano apruebe la compuerta budget, y cada aprobación suma otro
-  # tope. Como referencia, un spike grande (AI-611) gastó ~1 M.
+  # tope. Como referencia, un spike grande gastó ~1 M.
   task_budget_tokens: 2000000
   # Tope en dólares: solo cuenta los modelos con precio en pricing.
   task_budget_usd: 5
