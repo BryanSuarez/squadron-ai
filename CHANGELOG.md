@@ -3,7 +3,7 @@
 Lo que cambia en cada versión de `sq`, de la más nueva a la más vieja. Las
 versiones siguen `vMAYOR.MENOR.PARCHE`; `sq update` instala la última.
 
-## Sin publicar
+## v0.6.0 — 2026-12-08
 
 ### Al actualizar
 
