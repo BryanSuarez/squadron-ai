@@ -223,7 +223,7 @@ func TestUserTemplateRepeatsNothing(t *testing.T) {
 }
 
 func TestUserFileForASquad(t *testing.T) {
-	out, err := UserFile(squadron.DefaultConfig, []string{"TOK"}, false, nil)
+	out, err := UserFile(squadron.DefaultConfig, []string{"TOK"}, false, nil, "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -241,12 +241,21 @@ func TestUserFileForASquad(t *testing.T) {
 	if got, _ := Redundant(squadron.DefaultConfig, []byte(out)); len(got) != 0 {
 		t.Fatalf("repite %v", got)
 	}
-	// Las claves del equipo por defecto no se repiten en el archivo del dev.
-	same, err := UserFile(squadron.DefaultConfig, []string{"AI", "TOK", "SHA"}, false, nil)
-	if err != nil || strings.Contains(same, "\nreview:\n") || !strings.Contains(same, "teams: [AI, TOK, SHA]") {
-		t.Fatalf("repite los valores por defecto: %v\n%s", err, same)
+	// Los valores de fábrica no son de ninguna squad: sin equipos, cualquier
+	// ABC-123 cuenta como tarea y no se barre un equipo ajeno.
+	def, err := Parse(squadron.DefaultConfig)
+	if err != nil || len(def.Review.IssueKeys) != 0 || len(def.Linear.Teams) != 0 || def.Review.TechLead != "" {
+		t.Fatalf("los valores de fábrica traen datos de una squad: %v %v %q", def.Review.IssueKeys, def.Linear.Teams, def.Review.TechLead)
 	}
-	if _, err := UserFile(squadron.DefaultConfig, []string{"tok"}, false, nil); err == nil {
+	// El dev anota a quién le pide revisión.
+	dev, err := UserFile(squadron.DefaultConfig, []string{"TOK"}, false, nil, "ana-lead")
+	if err != nil || !strings.Contains(dev, "\n  tech_lead: ana-lead\n") || strings.Contains(dev, "\n  enabled: true") {
+		t.Fatalf("archivo del dev con su tech lead: %v\n%s", err, dev)
+	}
+	if _, err := UserFile(squadron.DefaultConfig, nil, false, nil, "ana lead"); err == nil {
+		t.Fatal("un usuario de GitHub no lleva espacios")
+	}
+	if _, err := UserFile(squadron.DefaultConfig, []string{"tok"}, false, nil, ""); err == nil {
 		t.Fatal("una clave en minúsculas no es de Linear")
 	}
 }
@@ -270,14 +279,14 @@ func TestUserFileForTheTechLead(t *testing.T) {
 		"con su equipo":         {"TOK"},
 		"con los equipos de sq": {"AI", "TOK", "SHA"},
 	} {
-		dev, err := UserFile(squadron.DefaultConfig, teams, false, nil)
+		dev, err := UserFile(squadron.DefaultConfig, teams, false, nil, "")
 		if err != nil {
 			t.Fatal(err)
 		}
 		if load(dev).Review.Enabled {
 			t.Errorf("%s: el archivo de un dev enciende la revisión", name)
 		}
-		lead, err := UserFile(squadron.DefaultConfig, teams, true, []string{"acme"})
+		lead, err := UserFile(squadron.DefaultConfig, teams, true, []string{"acme"}, "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -293,13 +302,13 @@ func TestUserFileForTheTechLead(t *testing.T) {
 		}
 	}
 	// Sin organizaciones, la revisión quedaría abierta a cualquier repo.
-	if _, err := UserFile(squadron.DefaultConfig, nil, true, nil); err == nil {
+	if _, err := UserFile(squadron.DefaultConfig, nil, true, nil, ""); err == nil {
 		t.Fatal("el tech lead debe indicar sus organizaciones")
 	}
-	if _, err := UserFile(squadron.DefaultConfig, nil, false, []string{"acme"}); err == nil {
+	if _, err := UserFile(squadron.DefaultConfig, nil, false, []string{"acme"}, ""); err == nil {
 		t.Fatal("-orgs sin -tech-lead no tiene efecto y debe rechazarse")
 	}
-	if _, err := UserFile(squadron.DefaultConfig, nil, true, []string{"acme/app"}); err == nil {
+	if _, err := UserFile(squadron.DefaultConfig, nil, true, []string{"acme/app"}, ""); err == nil {
 		t.Fatal("una organización no lleva barra")
 	}
 }

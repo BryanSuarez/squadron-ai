@@ -218,7 +218,7 @@ version: 1
 #   enabled: true
 #   orgs: [tu-org]
 #   mode: calibration
-#   issue_keys: [AI, TOK, SHA]
+#   issue_keys: [AI, TOK]
 
 # Linear directo (sq linear): tu API key va en ~/.squadron/linear.key con
 # permisos 600, nunca en este archivo.
@@ -240,7 +240,10 @@ var teamKeyRe = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}$`)
 // enciende la revisión de PRs, que viene apagada: solo la corre el tech lead
 // de la squad, y solo en las organizaciones de GitHub que indique (orgs). Sin
 // equipos y sin techLead es UserTemplate.
-func UserFile(defaults []byte, teams []string, techLead bool, orgs []string) (string, error) {
+func UserFile(defaults []byte, teams []string, techLead bool, orgs []string, reviewer string) (string, error) {
+	if reviewer != "" && !OwnerRe.MatchString(reviewer) {
+		return "", fmt.Errorf("%q no es un usuario de GitHub", reviewer)
+	}
 	if techLead && len(orgs) == 0 {
 		return "", errors.New("el tech lead indica las organizaciones de GitHub de su equipo (-orgs): sin ellas, cualquier PR que le pida revisión entraría a la cola")
 	}
@@ -265,12 +268,15 @@ func UserFile(defaults []byte, teams []string, techLead bool, orgs []string) (st
 		if techLead {
 			review += "  # Eres el tech lead: tu instalación revisa los PRs en los que te piden revisión,\n  # solo en estas organizaciones.\n  enabled: true\n  orgs: [" + strings.Join(orgs, ", ") + "]\n"
 		}
+		if reviewer != "" {
+			review += "  # A quién le pides revisión al abrir un PR.\n  tech_lead: " + reviewer + "\n"
+		}
 		if len(teams) > 0 {
 			out += "\n# Tu squad: las claves de equipo de Linear.\n"
 			if withKeys {
 				review += keys
 			}
-		} else if techLead {
+		} else if review != "" {
 			out += "\n"
 		}
 		if review != "" {

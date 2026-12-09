@@ -34,7 +34,7 @@ Uso:
   sq version
   sq doctor                                  revisa la instalación y dice cómo arreglarla
   sq update [-check]                         instala la última versión publicada
-  sq config init [-teams TOK,SHA] [-tech-lead -orgs ORG]
+  sq config init [-teams TOK,SHA] [-reviewer LOGIN] [-tech-lead -orgs ORG]
                                              crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
                                              -tech-lead enciende la revisión de PRs en esas organizaciones
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
@@ -48,6 +48,7 @@ Uso:
   sq gate propose -task N -gate G [-file F|-]       understanding | plan | delivery | publish | merge | deploy | budget
   sq gate approve|reject -task N -gate G -quote "palabras del humano"
   sq gate status -task N
+  sq gate pending [-older 24h] [-brief]
   sq usage scan [-since 48h]                 lee el consumo de Claude y Codex
   sq usage report [-ref AI-611]
   sq trust                                   confianza y nivel sugerido por tipo
@@ -61,6 +62,7 @@ Uso:
 
 Revisión de los PRs del equipo (solo el tech lead: review.enabled: true en su squadron.yaml):
   sq pr sync                                 trae los PRs que piden tu revisión y arma la cola
+  sq pr parts -task N [-lines L] [-dry-run]  reparte un PR grande en partes (lo aprueba el humano)
   sq pr show -task N [-refresh]              foto del PR, ronda y próximo paso
   sq pr verdict -assignment A [-input F|-]
                                              registra el veredicto de un encargo de revisión
@@ -150,6 +152,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return flag.ErrHelp
 	case "config validate":
 		return a.configValidate(rest)
+	case "config show":
+		return a.configShow(rest)
 	case "config init":
 		return a.configInit(rest)
 	case "doctor":
@@ -178,6 +182,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.gateDecide(ctx, rest, true)
 	case "gate reject":
 		return a.gateDecide(ctx, rest, false)
+	case "gate pending":
+		return a.gatePending(ctx, rest)
 	case "gate status":
 		return a.gateStatus(ctx, rest)
 	case "usage scan":
@@ -191,11 +197,13 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 	case "delegate":
 		return a.delegate(ctx, rest)
 	case "result check":
-		return a.resultCheck(rest)
+		return a.resultCheck(ctx, rest)
 	case "skills install":
 		return a.skillsInstall(rest)
 	case "pr sync":
 		return a.prSync(ctx, rest)
+	case "pr parts":
+		return a.prParts(ctx, rest)
 	case "pr show":
 		return a.prShow(ctx, rest)
 	case "pr verdict":
@@ -280,6 +288,47 @@ func openStore(ctx context.Context, path string) (*store.Store, error) {
 	return store.Open(ctx, path)
 }
 
+// configShow muestra los valores vigentes que las skills necesitan leer (a
+// quién pedir revisión, el tope de tamaño de un PR…) sin que tengan que
+// interpretar el YAML ni adivinar un valor de fábrica. Nunca muestra secretos:
+// de la cuenta de servicio solo dice si hay una configurada.
+func (a app) configShow(args []string) error {
+	fs := flags("config show")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	l, err := config.LoadLayered(squadron.DefaultConfig, *cfgPath)
+	if err != nil {
+		return err
+	}
+	list := func(v []string) []string {
+		if v == nil {
+			return []string{}
+		}
+		return v
+	}
+	types := map[string]any{}
+	for name, tt := range l.TaskTypes {
+		types[name] = map[string]any{"roles": tt.Roles, "autonomy": tt.Autonomy}
+	}
+	return a.print(map[string]any{
+		"sources": l.Sources,
+		"review": map[string]any{
+			"enabled": l.Review.Enabled, "mode": reviewMode(l.Config), "techLead": l.Review.TechLead,
+			"orgs": list(l.Review.Orgs), "repos": list(l.Review.Repos), "issueKeys": list(l.Review.IssueKeys),
+			"partLines": l.Review.PartSize(), "serviceAccount": l.Review.BotTokenEnv != "",
+		},
+		"policy": map[string]any{
+			"maxChangedLines": l.Policy.MaxChangedLines, "maxReviewRounds": l.Policy.MaxReviewRounds,
+			"taskBudgetTokens": l.Policy.TaskBudgetTokens, "taskBudgetUsd": l.Policy.TaskBudgetUSD,
+			"planApprovalSizes": list(l.Policy.PlanApprovalSizes),
+		},
+		"linear":    map[string]any{"teams": list(l.Linear.Teams), "sweepStates": list(l.Linear.SweepStates)},
+		"taskTypes": types,
+	})
+}
+
 func (a app) configValidate(args []string) error {
 	fs := flags("config validate")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
@@ -299,10 +348,11 @@ func (a app) configInit(args []string) error {
 	teams := fs.String("teams", "", "claves de equipo de Linear de tu squad, separadas por coma (TOK,SHA)")
 	techLead := fs.Bool("tech-lead", false, "eres el tech lead de la squad: enciende la revisión de los PRs en los que te piden revisión")
 	orgs := fs.String("orgs", "", "con -tech-lead: organizaciones de GitHub cuyos PRs revisa la squad, separadas por coma")
+	reviewer := fs.String("reviewer", "", "usuario de GitHub del tech lead, a quien le pides revisión al abrir un PR")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
-	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead, splitList(*orgs))
+	content, err := config.UserFile(squadron.DefaultConfig, splitList(*teams), *techLead, splitList(*orgs), *reviewer)
 	if err != nil {
 		return fmt.Errorf("%w: %v", errUsage, err)
 	}
@@ -515,9 +565,37 @@ func (a app) taskShow(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "usage": tokens, "costUsd": spent.CostUSD,
+	delegations, err := s.Delegations(ctx, *id)
+	if err != nil {
+		return err
+	}
+	allPending, err := pendingForHuman(ctx, s, 0, false)
+	if err != nil {
+		return err
+	}
+	// Listas vacías como [] y no null: los agentes leen el JSON tal cual.
+	pending := []waiting{}
+	for _, p := range allPending {
+		if p.Task == t.ID {
+			pending = append(pending, p)
+		}
+	}
+	if delegations == nil {
+		delegations = []store.Delegation{}
+	}
+	over := c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)
+	if over == nil {
+		over = []string{}
+	}
+	if spent.Unpriced == nil {
+		spent.Unpriced = []string{}
+	}
+	// delegations y waitingOnHuman son lo que hace falta para retomar una
+	// tarea en un hilo nuevo: a quién se le encargó qué y qué espera respuesta.
+	return a.print(map[string]any{"task": t, "events": events, "gates": gates, "delegations": delegations,
+		"waitingOnHuman": pending, "usage": tokens, "costUsd": spent.CostUSD,
 		"unpricedModels": spent.Unpriced, "tokens": spent.Tokens, "budgetGrants": spent.Grants,
-		"overBudget": c.Policy.OverBudget(spent.Tokens, spent.CostUSD, spent.Grants)})
+		"overBudget": over})
 }
 
 // optionalConfig carga la configuración si existe. Los comandos que solo

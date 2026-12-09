@@ -513,3 +513,121 @@ func TestStepAddRejectsBadCosts(t *testing.T) {
 		t.Fatalf("un costo válido debe aceptarse: %s", r.stderr)
 	}
 }
+
+// newCodeTask deja una tarea de tipo code con el entendimiento aprobado.
+func newCodeTask(t *testing.T, db, typ string) {
+	t.Helper()
+	for _, args := range [][]string{
+		{"task", "add", "-db", db, "-kind", "issue", "-ref", "AI-90", "-title", "x"},
+		{"task", "move", "-db", db, "-id", "1", "-to", "analyzing"},
+		{"task", "classify", "-db", db, "-config", exampleConfig, "-id", "1", "-type", typ, "-note", "prueba"},
+	} {
+		if r := run(t, "", args...); r.code != 0 {
+			t.Fatalf("%v: %s", args, r.stderr)
+		}
+	}
+	if r := run(t, "Entiendo que piden X.", "gate", "propose", "-db", db, "-task", "1", "-gate", "understanding"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+	if r := run(t, "", "gate", "approve", "-db", db, "-task", "1", "-gate", "understanding", "-quote", "sí"); r.code != 0 {
+		t.Fatal(r.stderr)
+	}
+}
+
+// critic va solo a la familia que no escribió el plan, sin -avoid; y trabaja
+// también en bugs.
+func TestCriticAvoidsThePlanner(t *testing.T) {
+	dir := t.TempDir()
+	db := filepath.Join(dir, "sq.db")
+	newCodeTask(t, db, "bug")
+	st, err := store.Open(context.Background(), db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = st.AddDelegation(context.Background(), store.Delegation{TaskID: 1, Role: "planner", Provider: "codex", Family: "codex", Model: "gpt-6.2-sol"})
+	st.Close()
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := run(t, "", "delegate", "-role", "critic", "-task", "1", "-catalog", "../models/testdata/capabilities.json",
+		"-brief-dir", filepath.Join(dir, "briefs"), "-config", exampleConfig, "-db", db)
+	if r.code != 0 || !strings.Contains(r.stdout, `"providerInstanceId": "claudeAgent"`) {
+		t.Fatalf("critic debía ir a claude sin -avoid: code %d: %s %s", r.code, r.stdout, r.stderr)
+	}
+	// task show deja ver a quién se le encargó qué, para retomar la tarea.
+	show := run(t, "", "task", "show", "-db", db, "-config", exampleConfig, "-id", "1")
+	var out struct {
+		Delegations    []map[string]any
+		WaitingOnHuman []any
+		OverBudget     []any
+	}
+	if err := json.Unmarshal([]byte(show.stdout), &out); err != nil {
+		t.Fatal(err)
+	}
+	if len(out.Delegations) != 2 || out.Delegations[1]["role"] != "critic" || out.WaitingOnHuman == nil || out.OverBudget == nil {
+		t.Fatalf("task show = %s", show.stdout)
+	}
+}
+
+// Un plan que usa un rol que el tipo de tarea no permite se rechaza al
+// validarlo, no cuando sq delegate se niegue a mitad de camino.
+func TestResultCheckValidatesPlanRolesForTheTask(t *testing.T) {
+	db := filepath.Join(t.TempDir(), "sq.db")
+	newCodeTask(t, db, "config")
+	plan := "```json\n" + `{"status":"ok","summary":"plan","plan":{"size":"M","subtasks":[
+		{"id":"a","role":"developer","title":"ajustar permisos"},
+		{"id":"b","role":"browser-qa","title":"probar en el navegador","dependsOn":["a"]}]}}` + "\n```"
+	r := run(t, plan, "result", "check", "-role", "planner", "-config", exampleConfig)
+	if r.code != 0 {
+		t.Fatalf("sin -task el plan es válido: %s %s", r.stdout, r.stderr)
+	}
+	r = run(t, plan, "result", "check", "-role", "planner", "-config", exampleConfig, "-db", db, "-task", "1")
+	if r.code != 1 || !strings.Contains(r.stdout, "browser-qa") || !strings.Contains(r.stdout, `tipo \"config\"`) {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+}
+
+// Un approve con un hallazgo importante se contradice: lo importante se
+// corrige antes del merge.
+func TestApproveCannotCarryMajorFindings(t *testing.T) {
+	answer := "```json\n" + `{"status":"ok","summary":"bien","verdict":"approve","findings":[{"severity":"major","message":"falta validar"}]}` + "\n```"
+	r := run(t, answer, "result", "check", "-role", "reviewer", "-config", exampleConfig)
+	if r.code != 1 || !strings.Contains(r.stdout, "major") {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+	ok := strings.Replace(answer, "major", "minor", 1)
+	if r := run(t, ok, "result", "check", "-role", "reviewer", "-config", exampleConfig); r.code != 0 {
+		t.Fatalf("un approve con sugerencias menores es válido: %s", r.stdout)
+	}
+}
+
+// sq config show da a las skills los valores vigentes, sin secretos.
+func TestConfigShow(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "squadron.yaml")
+	body := "version: 1\nreview:\n  tech_lead: ana-lead\n  issue_keys: [TOK]\n  bot_token_env: SQ_BOT\npolicy:\n  max_changed_lines: 600\n"
+	if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("SQ_BOT", "valor-que-no-debe-salir")
+	r := run(t, "", "config", "show", "-config", path)
+	var out struct {
+		Review struct {
+			Enabled        bool
+			TechLead       string
+			IssueKeys      []string
+			Orgs           []string
+			ServiceAccount bool
+		}
+		Policy struct{ MaxChangedLines int }
+	}
+	if err := json.Unmarshal([]byte(r.stdout), &out); err != nil || r.code != 0 {
+		t.Fatalf("code %d: %v: %s", r.code, err, r.stdout)
+	}
+	if out.Review.Enabled || out.Review.TechLead != "ana-lead" || len(out.Review.IssueKeys) != 1 || out.Review.Orgs == nil ||
+		!out.Review.ServiceAccount || out.Policy.MaxChangedLines != 600 {
+		t.Fatalf("config show = %s", r.stdout)
+	}
+	if strings.Contains(r.stdout, "valor-que-no-debe-salir") || strings.Contains(r.stdout, "SQ_BOT") {
+		t.Fatalf("config show no debe mostrar la cuenta de servicio: %s", r.stdout)
+	}
+}

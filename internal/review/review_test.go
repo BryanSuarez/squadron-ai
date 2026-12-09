@@ -1,6 +1,7 @@
 package review
 
 import (
+	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -260,4 +261,104 @@ func TestFindIssue(t *testing.T) {
 func family(v Verdict, f string) Verdict {
 	v.Family = f
 	return v
+}
+
+func TestSplitKeepsFoldersTogether(t *testing.T) {
+	lines := map[string]int{
+		"api/users.go": 400, "api/users_test.go": 300, "api/orders.go": 200,
+		"web/app.tsx": 500, "web/app.test.tsx": 100, "web/login.tsx": 700,
+		"docs/readme.md": 20, "db/schema.sql": 3000, "assets/logo.png": 0,
+	}
+	parts := Split(lines, 1000)
+	total := 0
+	seen := map[string]bool{}
+	for i, p := range parts {
+		if p.Number != i+1 {
+			t.Fatalf("parte %d numerada %d", i+1, p.Number)
+		}
+		if p.Lines > 1000 && len(p.Files) != 1 {
+			t.Fatalf("la parte %d pasa el tope con varios archivos: %+v", p.Number, p)
+		}
+		for _, f := range p.Files {
+			if seen[f] {
+				t.Fatalf("%s está en dos partes", f)
+			}
+			seen[f] = true
+		}
+		total += len(p.Files)
+	}
+	if total != len(lines) {
+		t.Fatalf("el reparto cubre %d archivos de %d", total, len(lines))
+	}
+	// api cabe entera en una parte; el archivo enorme va solo.
+	find := func(f string) int {
+		for _, p := range parts {
+			if slices.Contains(p.Files, f) {
+				return p.Number
+			}
+		}
+		return 0
+	}
+	if find("api/users.go") != find("api/users_test.go") || find("api/users.go") != find("api/orders.go") {
+		t.Fatalf("api quedó repartida: %+v", parts)
+	}
+	if p := parts[find("db/schema.sql")-1]; len(p.Files) != 1 {
+		t.Fatalf("un archivo más grande que el tope va solo: %+v", p)
+	}
+	// Es determinista: el mismo PR da el mismo reparto.
+	if again := Split(lines, 1000); fmt.Sprint(again) != fmt.Sprint(parts) {
+		t.Fatalf("reparto distinto la segunda vez:\n%v\n%v", parts, again)
+	}
+	if Split(lines, 0) != nil || Split(nil, 1000) != nil {
+		t.Fatal("sin tope o sin archivos no hay reparto")
+	}
+}
+
+func part(v Verdict, n, of int) Verdict {
+	v.Part, v.Parts = n, of
+	return v
+}
+
+// En un PR por partes cada parte necesita sus dos familias, y la ronda toma
+// la decisión más exigente de sus partes.
+func TestRoundByParts(t *testing.T) {
+	ok := func(fam string, n int) Verdict {
+		return part(family(Verdict{Round: 1, HeadSHA: "a", Provider: fam, Verdict: Approve}, fam), n, 2)
+	}
+	no := func(fam string, n int) Verdict {
+		return part(family(Verdict{Round: 1, HeadSHA: "a", Provider: fam, Verdict: RequestChanges}, fam), n, 2)
+	}
+	r := RoundPlanned(nil, "a", 2)
+	if r.Decision != Pending || len(r.Missing) != 2 || r.Number != 1 {
+		t.Fatalf("sin veredictos = %+v", r)
+	}
+	// La parte 1 completa no alcanza: falta la 2.
+	r = RoundPlanned([]Verdict{ok("codex", 1), ok("claudeAgent", 1), ok("codex", 2)}, "a", 2)
+	if r.Decision != Pending || len(r.Missing) != 1 || !strings.Contains(r.Missing[0], "parte 2") {
+		t.Fatalf("parte 2 incompleta = %+v", r)
+	}
+	// Dos veces la misma familia en una parte no es revisión cruzada.
+	r = RoundPlanned([]Verdict{ok("codex", 1), ok("claudeAgent", 1), ok("codex", 2), ok("codex", 2)}, "a", 2)
+	if r.Decision != Pending {
+		t.Fatalf("misma familia dos veces = %+v", r)
+	}
+	all := []Verdict{ok("codex", 1), ok("claudeAgent", 1), ok("codex", 2), ok("claudeAgent", 2)}
+	if r = RoundPlanned(all, "a", 2); r.Decision != Approve || len(r.Missing) != 0 || len(r.Verdicts) != 4 {
+		t.Fatalf("todo aprobado = %+v", r)
+	}
+	if r = RoundFor(all, "a"); r.Decision != Approve || r.Parts != 2 {
+		t.Fatalf("RoundFor debe deducir las partes de los veredictos: %+v", r)
+	}
+	if r = RoundPlanned([]Verdict{ok("codex", 1), ok("claudeAgent", 1), no("codex", 2), no("claudeAgent", 2)}, "a", 2); r.Decision != RequestChanges {
+		t.Fatalf("una parte pide cambios = %+v", r)
+	}
+	if r = RoundPlanned([]Verdict{ok("codex", 1), ok("claudeAgent", 1), no("codex", 2), ok("claudeAgent", 2)}, "a", 2); r.Decision != Disagree {
+		t.Fatalf("una parte en desacuerdo = %+v", r)
+	}
+	// Un veredicto sobre el PR entero no cubre un PR que se revisa por partes.
+	whole := family(Verdict{Round: 1, HeadSHA: "a", Provider: "codex", Verdict: Approve}, "codex")
+	whole2 := family(Verdict{Round: 1, HeadSHA: "a", Provider: "claudeAgent", Verdict: Approve}, "claudeAgent")
+	if r = RoundPlanned([]Verdict{whole, whole2}, "a", 2); r.Decision != Pending {
+		t.Fatalf("veredictos del PR entero en un PR por partes = %+v", r)
+	}
 }

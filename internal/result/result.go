@@ -164,6 +164,11 @@ func (r *Result) Validate(kind string, roleExists func(string) bool) error {
 		if r.Verdict == "approve" && r.HasBlockers() {
 			fail("verdict approve con hallazgos blocker: o se corrigen o se pide cambios")
 		}
+		// Lo importante se corrige antes del merge: aprobar con un major
+		// lo mergearía sin corregir.
+		if r.Verdict == "approve" && slices.ContainsFunc(r.Findings, func(f Finding) bool { return f.Severity == "major" }) {
+			fail("verdict approve con hallazgos major: un major se corrige antes del merge; pide cambios o bájalo a minor si es una sugerencia")
+		}
 	}
 	return errors.Join(errs...)
 }

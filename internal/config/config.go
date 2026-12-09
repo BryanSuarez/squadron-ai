@@ -88,6 +88,12 @@ type Review struct {
 	BotTokenEnv string `yaml:"bot_token_env"`
 	// MaxComments es el tope de comentarios por línea en una revisión.
 	MaxComments int `yaml:"max_comments"`
+	// TechLead es el usuario de GitHub del tech lead de la squad: a quién le
+	// piden revisión los devs al abrir un PR.
+	TechLead string `yaml:"tech_lead"`
+	// PartLines es cuántas líneas cambiadas lleva, como mucho, cada parte
+	// cuando un PR grande se revisa por partes (sq pr parts).
+	PartLines int `yaml:"part_lines"`
 }
 
 const (
@@ -115,6 +121,14 @@ func (r Review) InScope(repo string) bool {
 	owner, _, _ := strings.Cut(repo, "/")
 	return slices.ContainsFunc(r.Orgs, func(o string) bool { return strings.EqualFold(o, owner) }) ||
 		slices.ContainsFunc(r.Repos, func(x string) bool { return strings.EqualFold(x, repo) })
+}
+
+// PartSize devuelve el tope de líneas de cada parte de un PR grande.
+func (r Review) PartSize() int {
+	if r.PartLines > 0 {
+		return r.PartLines
+	}
+	return 1500
 }
 
 // CommentLimit devuelve el tope de comentarios por línea.
@@ -260,6 +274,12 @@ func (c *Config) Validate() error {
 		if !issueKey.MatchString(k) {
 			errs = append(errs, fmt.Errorf("review.issue_keys: %q no es un prefijo de Linear (AI, TOK…)", k))
 		}
+	}
+	if c.Review.TechLead != "" && !OwnerRe.MatchString(c.Review.TechLead) {
+		errs = append(errs, fmt.Errorf("review.tech_lead %q no es un usuario de GitHub", c.Review.TechLead))
+	}
+	if c.Review.PartLines < 0 {
+		errs = append(errs, errors.New("review.part_lines no puede ser negativo"))
 	}
 	if c.Review.MaxComments < 0 {
 		errs = append(errs, errors.New("review.max_comments no puede ser negativo"))

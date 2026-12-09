@@ -158,14 +158,24 @@ func TestPostReviewDoesNotRetryUncertainErrors(t *testing.T) {
 
 func TestParseFiles(t *testing.T) {
 	out := "f\tsrc/a.ts\nf\tdocs/mi archivo.md\nf\tsrc/new.sql\np\tdb/migrations/001.sql\n"
-	files, complete := parseFiles(out, 3)
+	files, _, complete := parseFiles(out, 3)
 	want := []string{"src/a.ts", "docs/mi archivo.md", "src/new.sql", "db/migrations/001.sql"}
 	if !slices.Equal(files, want) || !complete {
 		t.Fatalf("files = %q, complete = %v", files, complete)
 	}
 	// GitHub dice que cambiaron 5 y solo listó 3: la política no los vio todos.
-	if _, complete := parseFiles(out, 5); complete {
+	if _, _, complete := parseFiles(out, 5); complete {
 		t.Fatal("una lista corta debió marcarse incompleta")
+	}
+	// Con las líneas cambiadas de cada archivo; la ruta de origen de un
+	// renombre no es un archivo del PR.
+	out = "f\t120\tsrc/a.ts\nf\t7\tdocs/mi archivo.md\nf\t0\tsrc/new.sql\np\tdb/migrations/001.sql\n"
+	files, lines, complete := parseFiles(out, 3)
+	if !slices.Equal(files, want) || !complete {
+		t.Fatalf("files = %q, complete = %v", files, complete)
+	}
+	if len(lines) != 3 || lines["src/a.ts"] != 120 || lines["docs/mi archivo.md"] != 7 {
+		t.Fatalf("lines = %v", lines)
 	}
 }
 

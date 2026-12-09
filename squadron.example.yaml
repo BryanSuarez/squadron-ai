@@ -68,6 +68,8 @@ roles:
     profile: reasoning-high
     kind: review
     cross_provider: true
+    # sq lo manda a una familia que no escribió el plan que critica.
+    checks: [planner, architect]
 
   linear-ops:
     description: Enlace con Linear - lee tareas y publica comentarios y cambios de estado que pide el tech lead.
@@ -172,11 +174,11 @@ task_types:
     autonomy: 0
   bug:
     description: Corregir un error reportado; primero se reproduce y se encuentra la causa.
-    roles: [bug-triage, planner, developer, test-engineer, reviewer, security, browser-qa, documenter, release-manager, post-deploy-watcher]
+    roles: [bug-triage, planner, critic, developer, test-engineer, reviewer, security, browser-qa, documenter, release-manager, post-deploy-watcher]
     autonomy: 0
   config:
     description: Configuración, infraestructura, permisos o despliegues sin lógica nueva.
-    roles: [planner, developer, reviewer, security, release-manager, post-deploy-watcher]
+    roles: [planner, developer, test-engineer, reviewer, security, documenter, release-manager, post-deploy-watcher]
     autonomy: 0
   review:
     description: Revisar el PR de un colaborador del equipo.
@@ -229,9 +231,14 @@ review:
   # ti (compuerta publish) y se publica solo el texto que apruebes. Pásalo a
   # publish cuando `sq trust` muestre que coincides con la squad.
   mode: calibration
-  # Prefijos de Linear para encontrar la tarea en el título, la rama o la
-  # descripción del PR. Vacío = cualquier ABC-123 en mayúsculas.
-  issue_keys: [AI, TOK, SHA]
+  # Prefijos de Linear de tu squad (AI, TOK…) para encontrar la tarea en el
+  # título, la rama o la descripción del PR. Vacío = cualquier ABC-123 en
+  # mayúsculas; con tus prefijos también la encuentra en ramas en minúsculas
+  # (feature/tok-12-x) y no confunde otros textos con una tarea.
+  issue_keys: []
+  # Usuario de GitHub del tech lead: a quién le piden revisión los devs de la
+  # squad. Lo usa la skill preparar-pr al abrir el PR.
+  tech_lead: ""
   # Un repo sin checks de CI no se mergea sin ti.
   allow_no_checks: false
   # Variable de entorno con el token de una cuenta de servicio para publicar
@@ -240,6 +247,11 @@ review:
   # aprobación saldría a tu nombre aunque el nivel de autonomía sea 2.
   bot_token_env: ""
   max_comments: 25
+  # Un PR que pasa policy.max_changed_lines no se revisa de una sola vez: tú
+  # decides si se pide dividirlo o si se revisa por partes (sq pr parts).
+  # Cada parte lleva como mucho estas líneas cambiadas y la leen dos
+  # revisores, así que un PR de 15 000 líneas son unas 10 partes y 20 encargos.
+  part_lines: 1500
 
 # Lectura directa de Linear (sq linear issue | mine | sweep) con tu API key
 # personal. La key va en la variable api_key_env o en ~/.squadron/linear.key

@@ -53,10 +53,10 @@ func (s *Store) Delegations(ctx context.Context, taskID int64) ([]Delegation, er
 
 // PendingFamilies devuelve las familias con encargos de revisión sin
 // veredicto sobre ese commit del PR.
-func (s *Store) PendingFamilies(ctx context.Context, taskID int64, headSHA string) ([]string, error) {
+func (s *Store) PendingFamilies(ctx context.Context, taskID int64, headSHA string, part int) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx,
 		`SELECT DISTINCT CASE family WHEN '' THEN provider ELSE family END FROM review_assignments
-		 WHERE task_id = ? AND head_sha = ? AND used_at = 0`, taskID, headSHA)
+		 WHERE task_id = ? AND head_sha = ? AND part = ? AND used_at = 0`, taskID, headSHA, part)
 	if err != nil {
 		return nil, err
 	}

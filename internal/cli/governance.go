@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"math"
 	"os"
 	"path/filepath"
 	"slices"
@@ -312,6 +313,68 @@ func (a app) trust(ctx context.Context, args []string) error {
 	var out []gate.Trust
 	for _, name := range slices.Sorted(maps.Keys(c.TaskTypes)) {
 		out = append(out, gate.Assess(name, c.TaskTypes[name].Autonomy, byType[name]))
+	}
+	return a.print(out)
+}
+
+// waiting es una propuesta pendiente tal como se le muestra al humano.
+type waiting struct {
+	store.PendingGate
+	WaitingHours float64 `json:"waitingHours"`
+	Answer       string  `json:"answer"`
+}
+
+// pendingForHuman arma la bandeja: qué espera respuesta, hace cuánto y con
+// qué comando se registra la decisión.
+func pendingForHuman(ctx context.Context, s *store.Store, older time.Duration, brief bool) ([]waiting, error) {
+	pending, err := s.PendingGates(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []waiting{}
+	for _, p := range pending {
+		age := time.Since(p.Since)
+		if age < older {
+			continue
+		}
+		if brief {
+			p.Proposal = firstLine(strings.TrimSpace(p.Proposal))
+		}
+		out = append(out, waiting{
+			PendingGate:  p,
+			WaitingHours: math.Round(age.Hours()*10) / 10,
+			Answer: fmt.Sprintf("sq gate approve|reject -task %d -gate %s -proposal %d -quote \"<palabras del humano>\"",
+				p.Task, p.Gate, p.ProposalID),
+		})
+	}
+	return out, nil
+}
+
+// gatePending es la bandeja del humano: todo lo que la squad le propuso y
+// sigue sin respuesta, en todas las tareas. Sin esto una propuesta hecha en
+// una corrida programada se queda esperando sin que nadie lo note.
+func (a app) gatePending(ctx context.Context, args []string) error {
+	fs := flags("gate pending")
+	fs.String("config", "", "ruta de squadron.yaml (no se usa; se acepta por consistencia)")
+	dbPath := fs.String("db", "", "ruta de la base")
+	older := fs.Duration("older", 0, "solo lo que espera hace más de este lapso, por ejemplo 24h")
+	brief := fs.Bool("brief", false, "solo la primera línea de cada propuesta")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	pending, err := pendingForHuman(ctx, s, *older, *brief)
+	if err != nil {
+		return err
+	}
+	out := map[string]any{"count": len(pending), "pending": pending}
+	if len(pending) > 0 {
+		out["oldestHours"] = pending[0].WaitingHours
+		out["next"] = "muestra cada propuesta al humano y registra su respuesta con el comando de answer; nunca respondas por él"
 	}
 	return a.print(out)
 }

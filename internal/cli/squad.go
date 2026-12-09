@@ -91,7 +91,7 @@ type avoidance struct {
 // familias que ya revisaron ese commit o tienen un encargo pendiente sobre
 // él, así el segundo revisor sale de la otra familia. Un -avoid explícito
 // manda: la ronda igual exige dos familias para cerrar.
-func crossAvoid(ctx context.Context, s *store.Store, roleName string, r config.Role, t *store.Task, pr *github.PR, explicit []string, reviews []int64) (avoidance, error) {
+func crossAvoid(ctx context.Context, s *store.Store, roleName string, r config.Role, t *store.Task, pr *github.PR, part, parts int, explicit []string, reviews []int64) (avoidance, error) {
 	switch {
 	case t == nil:
 		return avoidance{Avoid: explicit}, nil
@@ -103,13 +103,15 @@ func crossAvoid(ctx context.Context, s *store.Store, roleName string, r config.R
 		if err != nil {
 			return avoidance{}, err
 		}
-		pending, err := s.PendingFamilies(ctx, t.ID, pr.HeadSHA)
+		// En un PR por partes, cada parte es su propia revisión cruzada:
+		// solo se evita a quien ya revisó, o tiene encargada, esta parte.
+		pending, err := s.PendingFamilies(ctx, t.ID, pr.HeadSHA, part)
 		if err != nil {
 			return avoidance{}, err
 		}
 		var reviewed []string
-		for _, v := range review.RoundFor(verdicts, pr.HeadSHA).Verdicts {
-			if !slices.Contains(reviewed, v.Side()) {
+		for _, v := range review.RoundPlanned(verdicts, pr.HeadSHA, parts).Verdicts {
+			if v.Part == part && !slices.Contains(reviewed, v.Side()) {
 				reviewed = append(reviewed, v.Side())
 			}
 		}
@@ -229,6 +231,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	taskID := fs.Int64("task", 0, "tarea de sq")
 	avoid := fs.String("avoid", "", "proveedores a evitar, separados por coma: instancia o driver; se evita toda su familia")
 	effort := fs.String("effort", "", "esfuerzo de razonamiento en lugar del del perfil")
+	part := fs.Int("part", 0, "parte a revisar de un PR repartido con sq pr parts")
 	catalogPath := fs.String("catalog", "", "JSON de orchestrator_capabilities")
 	contextPath := fs.String("context", "", "contexto para el agente; - = stdin")
 	briefDir := fs.String("brief-dir", "", "carpeta de los encargos (por defecto ~/.squadron/briefs)")
@@ -284,6 +287,7 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	// Revisar un PR del equipo: sq fija el revisor y el commit en un
 	// encargo; el veredicto solo se acepta contra ese encargo.
 	var pr *github.PR
+	var plan []review.Part
 	if in.Task != nil && in.Task.Kind == task.KindPRReview && r.Kind == "review" {
 		// El encargo fija el commit que se revisa: se lee de GitHub ahora y
 		// no de la foto del último sync, o los dos revisores gastarían sobre
@@ -306,12 +310,24 @@ func (a app) delegate(ctx context.Context, args []string) error {
 			return fmt.Errorf("%s no está listo para revisar (%s): %s", in.Task.Ref, as.Next, strings.Join(as.Why, "; "))
 		}
 		pr = &sp.PR
+		if plan, err = s.Plan(ctx, in.Task.ID, pr.HeadSHA); err != nil {
+			return err
+		}
+		switch {
+		case len(plan) == 0 && *part != 0:
+			return fmt.Errorf("%w: %s se revisa entero; para repartirlo en partes corre antes sq pr parts -task %d", errUsage, in.Task.Ref, in.Task.ID)
+		case len(plan) > 0 && (*part < 1 || *part > len(plan)):
+			return fmt.Errorf("%w: %s se revisa en %d partes: indica -part entre 1 y %d (faltan: %s)",
+				errUsage, in.Task.Ref, len(plan), len(plan), strings.Join(rin.Round.Missing, ", "))
+		}
+	} else if *part != 0 {
+		return fmt.Errorf("%w: -part solo aplica al revisar un PR del equipo", errUsage)
 	}
 	reviews, err := parseIDs(*reviewsFlag)
 	if err != nil {
 		return err
 	}
-	av, err := crossAvoid(ctx, s, *role, r, in.Task, pr, splitList(*avoid), reviews)
+	av, err := crossAvoid(ctx, s, *role, r, in.Task, pr, *part, len(plan), splitList(*avoid), reviews)
 	if err != nil {
 		return err
 	}
@@ -344,12 +360,17 @@ func (a app) delegate(ctx context.Context, args []string) error {
 	var assignment *store.Assignment
 	if pr != nil {
 		asg, err := s.AddAssignment(ctx, store.Assignment{TaskID: in.Task.ID,
-			Provider: res.Target.ProviderInstanceID, Family: res.Family, Model: res.Target.Model, HeadSHA: pr.HeadSHA})
+			Provider: res.Target.ProviderInstanceID, Family: res.Family, Model: res.Target.Model, HeadSHA: pr.HeadSHA,
+			Part: *part, Parts: len(plan)})
 		if err != nil {
 			return err
 		}
 		assignment = &asg
-		in.Context = reviewBrief(asg, *pr) + "\n" + in.Context
+		var files []string
+		if *part > 0 {
+			files = plan[*part-1].Files
+		}
+		in.Context = reviewBrief(asg, *pr, files) + "\n" + in.Context
 	}
 	lib, err := library()
 	if err != nil {
@@ -452,10 +473,12 @@ func pointer(in brief.Input, path string) string {
 	return b.String()
 }
 
-func (a app) resultCheck(args []string) error {
+func (a app) resultCheck(ctx context.Context, args []string) error {
 	fs := flags("result check")
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	dbPath := fs.String("db", "", "ruta de la base")
 	role := fs.String("role", "", "rol que respondió")
+	taskID := fs.Int64("task", 0, "tarea: valida que el plan solo use roles permitidos para su tipo")
 	input := fs.String("input", "-", "respuesta del agente; - = stdin")
 	if err := parse(fs, args); err != nil {
 		return err
@@ -482,6 +505,34 @@ func (a app) resultCheck(args []string) error {
 			return perr
 		}
 		return errReported
+	}
+	// Un plan con roles que el tipo de tarea no permite se descubre aquí y
+	// no en la tercera oleada, cuando sq delegate se niegue.
+	if res.Plan != nil && *taskID != 0 {
+		st, err := openStore(ctx, *dbPath)
+		if err != nil {
+			return err
+		}
+		t, err := st.Task(ctx, *taskID)
+		st.Close()
+		if err != nil {
+			return err
+		}
+		if tt, ok := c.TaskTypes[t.Type]; ok {
+			var bad []string
+			for _, sub := range res.Plan.Subtasks {
+				if !slices.Contains(tt.Roles, sub.Role) && !slices.Contains(c.TriageRoles, sub.Role) {
+					bad = append(bad, fmt.Sprintf("plan.subtasks %s: el rol %q no trabaja en tareas de tipo %q (roles permitidos: %s)",
+						sub.ID, sub.Role, t.Type, strings.Join(tt.Roles, ", ")))
+				}
+			}
+			if len(bad) > 0 {
+				if perr := a.print(map[string]any{"valid": false, "errors": bad}); perr != nil {
+					return perr
+				}
+				return errReported
+			}
+		}
 	}
 	out := map[string]any{"valid": true, "result": res}
 	if res.Plan != nil {

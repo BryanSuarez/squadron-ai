@@ -21,9 +21,11 @@ type fakeGH struct {
 	envs               [][]string // entorno de cada llamada, en el mismo orden que calls
 	posted             []string   // cuerpo JSON de cada revisión publicada
 	approvals          []string
-	mergeErr           error // gh pr merge falla con este error
-	down               bool  // no se puede leer ningún PR
-	postErr            error // publicar una revisión (no la aprobación) falla con este error
+	mergeErr           error  // gh pr merge falla con este error
+	down               bool   // no se puede leer ningún PR
+	files              string // lista de archivos del PR; vacía = dos archivos chicos
+	additions, changed int    // tamaño del PR; cero = 90 líneas en 2 archivos
+	postErr            error  // publicar una revisión (no la aprobación) falla con este error
 }
 
 func newFakeGH() *fakeGH {
@@ -42,9 +44,11 @@ func (f *fakeGH) run(_ context.Context, stdin []byte, env []string, args ...stri
 	case strings.HasPrefix(joined, "pr view 42"):
 		return []byte(fmt.Sprintf(`{"number":42,"title":"feat(hunting): ranking (AI-640)","url":"https://github.com/acme/app/pull/42",
 			"author":{"login":"dev1"},"body":"","state":%q,"isDraft":false,"headRefName":"feature/ai-640","headRefOid":%q,
-			"baseRefName":"main","additions":90,"deletions":10,"changedFiles":2,"mergeable":"MERGEABLE",
+			"baseRefName":"main","additions":%d,"deletions":10,"changedFiles":%d,"mergeable":"MERGEABLE",
 			"mergedBy":null,"createdAt":"2026-12-01T10:00:00Z","updatedAt":"2026-12-02T10:00:00Z",
-			"statusCheckRollup":[%s]}`, f.state, f.sha, f.checks)), nil
+			"statusCheckRollup":[%s]}`, f.state, f.sha, max(f.additions, 90), max(f.changed, 2), f.checks)), nil
+	case strings.HasPrefix(joined, "api --paginate") && f.files != "":
+		return []byte(f.files), nil
 	case strings.HasPrefix(joined, "api --paginate"):
 		return []byte("f\tsrc/ranking.ts\nf\tsrc/ranking.test.ts\n"), nil
 	case strings.HasPrefix(joined, "api --method POST"):
@@ -784,5 +788,167 @@ func TestPRSyncFailsWhenNothingCouldBeRead(t *testing.T) {
 	}
 	if r.code != 1 || len(out["errors"].([]any)) != 1 || len(out["queue"].([]any)) != 0 {
 		t.Fatalf("code %d: %v", r.code, out)
+	}
+}
+
+// Una propuesta sin responder aparece en la bandeja, en cada sync y en las
+// métricas, aunque nadie haya movido la tarea a awaiting_human.
+func TestPendingProposalsAreVisible(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	if out := e.ok("", "gate", "pending"); out["count"] != float64(0) || len(out["pending"].([]any)) != 0 {
+		t.Fatalf("bandeja vacía = %v", out)
+	}
+	e.review(reviewerSays("approve", ""), reviewerSays("approve", ""))
+	m := e.ok("", "pr", "merge", "-task", "1") // propone el merge al humano
+
+	out := e.ok("", "gate", "pending")
+	pending := out["pending"].([]any)
+	if out["count"] != float64(1) || len(pending) != 1 {
+		t.Fatalf("bandeja = %v", out)
+	}
+	p := pending[0].(map[string]any)
+	if p["gate"] != "merge" || p["ref"] != "acme/app#42" || p["proposalId"] != m["proposalId"] ||
+		!strings.Contains(p["answer"].(string), fmt.Sprintf("-task 1 -gate merge -proposal %v", m["proposalId"])) {
+		t.Fatalf("pendiente = %v", p)
+	}
+	if out := e.ok("", "gate", "pending", "-older", "24h"); out["count"] != float64(0) {
+		t.Fatalf("-older 24h no debe listar algo de hace un instante: %v", out)
+	}
+	if w := e.ok("", "pr", "sync")["waitingOnHuman"].([]any); len(w) != 1 {
+		t.Fatalf("sync debe recordar lo pendiente: %v", w)
+	}
+	if mt := e.ok("", "pr", "metrics"); mt["waitingOnHuman"] != float64(1) {
+		t.Fatalf("metrics = %v", mt)
+	}
+
+	// Al responder, sale de la bandeja.
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "merge", "-quote", "sí", "-proposal", fmt.Sprint(m["proposalId"]))
+	if out := e.ok("", "gate", "pending"); out["count"] != float64(0) {
+		t.Fatalf("respondida = %v", out)
+	}
+	// Y una tarea cerrada no deja pendientes colgados.
+	e.ok("¿lo divides?", "pr", "post", "-task", "1", "-message", "-")
+	if out := e.ok("", "gate", "pending"); out["count"] != float64(1) {
+		t.Fatalf("comentario propuesto = %v", out)
+	}
+	e.gh.state = "CLOSED"
+	e.ok("", "pr", "sync")
+	if out := e.ok("", "gate", "pending"); out["count"] != float64(0) {
+		t.Fatalf("un PR cerrado no espera respuesta: %v", out)
+	}
+}
+
+// bigPR deja en el GitHub falso un PR de 6 000 líneas en tres carpetas.
+func (f *fakeGH) bigPR() {
+	f.files = "f\t2000\tapi/users.go\nf\t1000\tapi/users_test.go\nf\t1500\tweb/app.tsx\nf\t500\tweb/app.test.tsx\nf\t1000\tdb/schema.go\n"
+	f.additions, f.changed = 5990, 5
+}
+
+// Un PR grande: el humano aprueba revisarlo por partes, cada parte lleva sus
+// dos familias y solo con todas se llega a la decisión.
+func TestPRReviewByParts(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.gh.bigPR()
+	q := e.ok("", "pr", "sync")["queue"].([]any)[0].(map[string]any)
+	if q["next"] != "ask_human" || !strings.Contains(fmt.Sprint(q["why"]), "sq pr parts") {
+		t.Fatalf("un PR grande se consulta primero: %v", q)
+	}
+	briefs := filepath.Join(t.TempDir(), "briefs")
+	delegate := func(extra ...string) cmdResult {
+		return e.sq("", append([]string{"delegate", "-role", "team-pr-reviewer", "-task", "1", "-catalog", catalog, "-brief-dir", briefs}, extra...)...)
+	}
+	if r := delegate("-part", "1"); r.code != 2 || !strings.Contains(r.stderr, "sq pr parts") {
+		t.Fatalf("-part sin reparto: code %d: %s", r.code, r.stderr)
+	}
+
+	// El reparto se propone; nada se guarda sin la aprobación del humano.
+	prop := e.ok("", "pr", "parts", "-task", "1", "-lines", "3000")
+	if prop["needs"] != "plan" || prop["planned"] != false || prop["assignments"] != float64(4) {
+		t.Fatalf("propuesta = %v", prop)
+	}
+	if !strings.Contains(prop["proposal"].(string), "2 partes") || !strings.Contains(prop["proposal"].(string), "4 encargos") {
+		t.Fatalf("la propuesta debe decir cuántas partes y cuánto cuesta: %s", prop["proposal"])
+	}
+	if n := e.next(); n != "ask_human" {
+		t.Fatalf("sin aprobar sigue en consulta: %s", n)
+	}
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "plan", "-quote", "sí, por partes", "-proposal", fmt.Sprint(prop["proposalId"]))
+	plan := e.ok("", "pr", "parts", "-task", "1", "-lines", "3000")
+	if plan["planned"] != true || len(plan["parts"].([]any)) != 2 || len(plan["missing"].([]any)) != 2 {
+		t.Fatalf("plan = %v", plan)
+	}
+	if n := e.next(); n != "review" {
+		t.Fatalf("con el reparto aprobado toca revisar: %s", n)
+	}
+	if r := delegate(); r.code != 2 || !strings.Contains(r.stderr, "-part") {
+		t.Fatalf("en un PR por partes hay que decir cuál: code %d: %s", r.code, r.stderr)
+	}
+
+	// Cada parte: dos familias distintas, con sus archivos en el encargo.
+	review := func(n int, first, second string) {
+		t.Helper()
+		var ids []string
+		var fams []string
+		for range 2 {
+			r := delegate("-part", fmt.Sprint(n))
+			if r.code != 0 {
+				t.Fatalf("delegate parte %d: %s", n, r.stderr)
+			}
+			var out map[string]any
+			if err := json.Unmarshal([]byte(r.stdout), &out); err != nil {
+				t.Fatal(err)
+			}
+			asg := out["assignment"].(map[string]any)
+			if asg["part"] != float64(n) || asg["parts"] != float64(2) {
+				t.Fatalf("encargo = %v", asg)
+			}
+			brief, err := os.ReadFile(out["briefPath"].(string))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(string(brief), fmt.Sprintf("parte %d de 2", n)) || !strings.Contains(string(brief), "pulls/42/files") {
+				t.Fatalf("el encargo debe decir qué parte es y cómo leer su diff:\n%s", brief)
+			}
+			ids = append(ids, fmt.Sprint(asg["id"]))
+			fams = append(fams, fmt.Sprint(out["family"]))
+		}
+		if fams[0] == fams[1] {
+			t.Fatalf("parte %d: los dos revisores son de la familia %s", n, fams[0])
+		}
+		e.ok(first, "pr", "verdict", "-assignment", ids[0])
+		e.ok(second, "pr", "verdict", "-assignment", ids[1])
+	}
+	review(1, reviewerSays("approve", ""), reviewerSays("approve", ""))
+	show := e.ok("", "pr", "show", "-task", "1")
+	if a := show["assessment"].(map[string]any); a["next"] != "review" || !strings.Contains(fmt.Sprint(a["why"]), "parte 2") {
+		t.Fatalf("con una parte revisada falta la otra: %v", a)
+	}
+	if m := e.sq("", "pr", "merge", "-task", "1"); m.code == 0 && !strings.Contains(m.stdout, "falta la revisión cruzada") {
+		t.Fatalf("no se mergea con partes sin revisar: %s", m.stdout)
+	}
+	finding := `{"severity":"major","file":"web/app.tsx","line":3,"message":"falta validar"}`
+	review(2, reviewerSays("request_changes", finding), reviewerSays("request_changes", finding))
+	if n := e.next(); n != "post" {
+		t.Fatalf("una parte pide cambios: next = %s", n)
+	}
+	out := e.ok("", "pr", "post", "-task", "1", "-dry-run")
+	if body := fmt.Sprint(out); !strings.Contains(body, "parte 2/2") {
+		t.Fatalf("la revisión debe decir de qué parte es cada veredicto: %v", out)
+	}
+
+	// El autor empuja: el reparto era de otro commit y la ronda empieza de cero.
+	e.gh.sha = "sha2"
+	if n := e.next(); n != "ask_human" {
+		t.Fatalf("commit nuevo sin reparto: next = %s", n)
+	}
+}
+
+// Un PR que cabe en una parte no se reparte.
+func TestPRPartsRefusesSmallPRs(t *testing.T) {
+	e := prEnv{t: t, gh: newFakeGH(), db: filepath.Join(t.TempDir(), "sq.db")}
+	e.ok("", "pr", "sync")
+	if r := e.sq("", "pr", "parts", "-task", "1"); r.code != 1 || !strings.Contains(r.stderr, "cabe en una sola parte") {
+		t.Fatalf("code %d: %s", r.code, r.stderr)
 	}
 }

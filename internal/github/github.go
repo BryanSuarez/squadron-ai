@@ -114,6 +114,9 @@ type PR struct {
 	// Files incluye las rutas de origen de los renombres: mover un archivo
 	// fuera de una ruta sensible también toca esa ruta.
 	Files []string `json:"files"`
+	// FileLines: líneas cambiadas de cada archivo del PR (sin las rutas de
+	// origen de los renombres). Sirve para repartir un PR grande en partes.
+	FileLines map[string]int `json:"fileLines,omitempty"`
 	// FilesComplete es false si GitHub no devolvió la lista entera (tope de
 	// 3000 archivos o menos archivos de los que dice changedFiles).
 	FilesComplete bool      `json:"filesComplete"`
@@ -198,19 +201,20 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (PR, 
 	if err != nil {
 		return PR{}, err
 	}
-	pr.Files, pr.FilesComplete = parseFiles(string(files), pr.ChangedFiles)
+	pr.Files, pr.FileLines, pr.FilesComplete = parseFiles(string(files), pr.ChangedFiles)
 	return pr, nil
 }
 
-// filesJQ emite una línea por ruta: "f<TAB>ruta" y, si es un renombre,
-// "p<TAB>ruta de origen". Las rutas pueden tener espacios.
-const filesJQ = `.[] | "f\t" + .filename, (if .previous_filename then "p\t" + .previous_filename else empty end)`
+// filesJQ emite una línea por ruta: "f<TAB>líneas cambiadas<TAB>ruta" y, si
+// es un renombre, "p<TAB>ruta de origen". Las rutas pueden tener espacios.
+const filesJQ = `.[] | "f\t" + ((.additions + .deletions) | tostring) + "\t" + .filename, (if .previous_filename then "p\t" + .previous_filename else empty end)`
 
 // maxListedFiles es el tope de archivos que devuelve la API de GitHub.
 const maxListedFiles = 3000
 
-func parseFiles(out string, changed int) ([]string, bool) {
+func parseFiles(out string, changed int) ([]string, map[string]int, bool) {
 	files := []string{}
+	lines := map[string]int{}
 	listed := 0
 	for line := range strings.SplitSeq(strings.TrimRight(out, "\n"), "\n") {
 		kind, path, ok := strings.Cut(line, "\t")
@@ -219,12 +223,22 @@ func parseFiles(out string, changed int) ([]string, bool) {
 		}
 		if kind == "f" {
 			listed++
+			// "f<TAB>líneas<TAB>ruta"; sin el número, la ruta sola.
+			if n, rest, ok := strings.Cut(path, "\t"); ok {
+				if count, err := strconv.Atoi(n); err == nil && rest != "" {
+					path = rest
+					lines[path] = count
+				}
+			}
+			if _, ok := lines[path]; !ok {
+				lines[path] = 0
+			}
 		}
 		if !slices.Contains(files, path) {
 			files = append(files, path)
 		}
 	}
-	return files, listed >= changed && listed < maxListedFiles
+	return files, lines, listed >= changed && listed < maxListedFiles
 }
 
 func parseView(data []byte) (PR, error) {
