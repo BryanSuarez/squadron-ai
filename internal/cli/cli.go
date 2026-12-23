@@ -44,6 +44,7 @@ Uso:
   sq start -ref AI-611                       toma una tarea de Linear: todo lo que un agente necesita, en una llamada
   sq repo list                               tus clones, con su rama base y sus verificaciones
   sq repo prepare -task N -repo R1,R2        copia de trabajo y rama de la tarea en cada repo
+  sq repo clean [-task N] [-dry-run]         borra las copias de las tareas cerradas (o de una) sin perder trabajo
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
   sq task add -kind issue|pr-review -ref R -title T [-repo X]
@@ -259,6 +260,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.repoList(ctx, rest)
 	case "repo prepare":
 		return a.repoPrepare(ctx, rest)
+	case "repo clean":
+		return a.repoClean(ctx, rest)
 	case "linear ask":
 		return a.linearAsk(ctx, rest)
 	case "linear finish":

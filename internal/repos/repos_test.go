@@ -133,3 +133,63 @@ func TestBranch(t *testing.T) {
 		}
 	}
 }
+
+func TestUnsavedKeepsTheWork(t *testing.T) {
+	dir, root := t.TempDir(), t.TempDir()
+	app := clone(t, dir)
+	write(t, filepath.Join(app, ".env"), "CLAVE=dev")
+	repo := Repo{Repo: "acme/app", Path: app, Base: "main"}
+	ctx := context.Background()
+
+	cases := []struct {
+		name  string
+		setup func(t *testing.T, wt string)
+		why   string // "" = se puede borrar
+	}{
+		{"recién creada, con su .env", func(*testing.T, string) {}, ""},
+		{"archivo sin seguimiento", func(t *testing.T, wt string) { write(t, filepath.Join(wt, "nuevo.txt"), "x") }, "sin seguimiento"},
+		{"cambio sin guardar", func(t *testing.T, wt string) { write(t, filepath.Join(wt, "AGENTS.md"), "otras reglas") }, "sin guardar"},
+		{"commit sin push", func(t *testing.T, wt string) {
+			write(t, filepath.Join(wt, "a.txt"), "x")
+			run(t, wt, "add", "-A")
+			run(t, wt, "commit", "--quiet", "-m", "local")
+		}, "push"},
+		{"commit con push", func(t *testing.T, wt string) {
+			write(t, filepath.Join(wt, "a.txt"), "x")
+			run(t, wt, "add", "-A")
+			run(t, wt, "commit", "--quiet", "-m", "listo")
+			run(t, wt, "push", "--quiet", "origin", "HEAD")
+		}, ""},
+	}
+	for i, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			w, err := Prepare(ctx, repo, root, "AI-"+string(rune('1'+i)), c.name)
+			if err != nil {
+				t.Fatal(err)
+			}
+			c.setup(t, w.Worktree)
+			why, err := Unsaved(ctx, w.Worktree)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if (c.why == "") != (why == "") || !strings.Contains(why, c.why) {
+				t.Fatalf("why = %q, se esperaba %q", why, c.why)
+			}
+			if why != "" {
+				return
+			}
+			if err := Remove(ctx, w.Worktree); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(w.Worktree); err == nil {
+				t.Fatal("la copia sigue ahí")
+			}
+			if run(t, app, "branch", "--list", w.Branch) == "" {
+				t.Fatal("la rama no se borra")
+			}
+		})
+	}
+	if why, err := Unsaved(ctx, t.TempDir()); err != nil || why == "" {
+		t.Fatalf("una carpeta cualquiera no se borra: %q, %v", why, err)
+	}
+}

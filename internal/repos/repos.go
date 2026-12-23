@@ -290,3 +290,43 @@ func copyNew(from, to string) (bool, error) {
 	_, err = f.Write(data)
 	return err == nil, errors.Join(err, f.Close())
 }
+
+// Unsaved dice qué se perdería al borrar el worktree dir, o "" si nada: los
+// cambios sin guardar, los archivos sin seguimiento (los ignorados, como los
+// .env que copió Prepare, no cuentan) y un último commit que no está en
+// ninguna rama remota de origin.
+func Unsaved(ctx context.Context, dir string) (string, error) {
+	if info, err := os.Stat(filepath.Join(dir, ".git")); err != nil || info.IsDir() {
+		return "no es una copia de trabajo de sq (git worktree)", nil
+	}
+	status, err := git(ctx, dir, "status", "--porcelain")
+	if err != nil {
+		return "", err
+	}
+	if status != "" {
+		return "tiene cambios sin guardar o archivos sin seguimiento", nil
+	}
+	head, err := git(ctx, dir, "rev-parse", "--verify", "--quiet", "HEAD")
+	if err != nil {
+		return "", err
+	}
+	remote, err := git(ctx, dir, "for-each-ref", "--contains", head, "--format=%(refname)", "refs/remotes/origin/")
+	if err != nil {
+		return "", err
+	}
+	if remote == "" {
+		return "su último commit no está en ninguna rama de origin: haz push antes de borrarla", nil
+	}
+	return "", nil
+}
+
+// Remove borra el worktree dir con git worktree remove, sin tocar su rama.
+func Remove(ctx context.Context, dir string) error {
+	common, err := git(ctx, dir, "rev-parse", "--path-format=absolute", "--git-common-dir")
+	if err != nil {
+		return err
+	}
+	// Desde el repo principal: un worktree no se quita a sí mismo.
+	_, err = git(ctx, common, "worktree", "remove", dir)
+	return err
+}

@@ -118,6 +118,7 @@ sq delegate -role R -catalog F [-task N] [-context F|-]
                                                encargo listo para delegate_task
 sq result check -role R < respuesta.md         valida la respuesta de un agente
 sq policy check -action plan|merge|deploy [...]
+sq repo clean [-task N] [-dry-run]             copias de trabajo de las tareas cerradas: borra solo lo que no pierde nada
 sq task add | list | show | classify | move
 sq step add
 sq gate propose | approve | reject | status | pending
