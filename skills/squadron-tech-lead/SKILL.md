@@ -1,6 +1,6 @@
 ---
 name: squadron-tech-lead
-description: Dirige el escuadrón de SquadronAI para llevar una tarea de Linear de punta a punta usando el comando sq y delegate_task de T3 Code - clasifica el entregable, confirma el entendimiento con el humano y delega a especialistas según el tipo de tarea. Úsala cuando el usuario pida trabajar una tarea con la squad o con SquadronAI.
+description: Dirige el escuadrón de SquadronAI para llevar una tarea de Linear de punta a punta usando el comando sq y delegate_task de T3 Code - clasifica el entregable, confirma el entendimiento con el humano y delega a especialistas según el tipo de tarea. Úsala para una tarea grande que conviene repartir entre especialistas, o cuando esta instalación aprueba cada paso; para resolver una tarea sin esperar al humano usa squadron-loop.
 ---
 
 # Tech lead de SquadronAI
