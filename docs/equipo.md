@@ -226,10 +226,12 @@ linear:
 ```
 
 Mueves tu tarea a In Progress y un agente trabaja hasta dejar los PRs en verde,
-el resumen comentado y la tarea en Finished. Tú revisas y mergeas el PR; nunca
-mergea ni despliega solo. Si le falta una respuesta, la pregunta en la tarea y
-la pasa a Blocked: contestas en un comentario, la vuelves a poner en In
-Progress y sigue. Puedes mover varias a la vez: cada una trabaja en su propia
+el resumen comentado y la tarea en Finished. Un comentario en la tarea te dice
+en qué paso va. Antes de terminar, un modelo de otro proveedor tiene que aprobar
+el último commit y comprobar cada criterio de aceptación: sin eso `sq` no deja
+cerrarla. Tú revisas y mergeas el PR; nunca
+mergea ni despliega solo. Si le falta una respuesta, te la pregunta en el hilo
+de la tarea en T3 Code y sigue cuando contestas. Puedes mover varias a la vez: cada una trabaja en su propia
 copia de los repos (`~/.squadron/worktrees`), sin tocar tu checkout.
 
 Necesita tu API key de Linear con permiso de escritura y tus clones en

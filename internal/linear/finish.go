@@ -119,6 +119,27 @@ func (c *Client) Comment(ctx context.Context, issueID, body string) (url string,
 	return out.CommentCreate.Comment.URL, true, nil
 }
 
+// Upsert deja en la tarea un comentario con ese id y ese texto: lo crea la
+// primera vez y después lo actualiza, sin llenar la tarea de avisos.
+func (c *Client) Upsert(ctx context.Context, issueID, id, body string) error {
+	var up struct{ CommentUpdate struct{ Success bool } }
+	err := c.do(ctx, `mutation($id: String!, $input: CommentUpdateInput!) { commentUpdate(id: $id, input: $input) { success } }`,
+		map[string]any{"id": id, "input": map[string]any{"body": body}}, &up)
+	if err == nil && up.CommentUpdate.Success {
+		return nil
+	}
+	if err != nil && !strings.Contains(err.Error(), "Entity not found") {
+		return err
+	}
+	var out struct{ CommentCreate struct{ Success bool } }
+	err = c.do(ctx, `mutation($input: CommentCreateInput!) { commentCreate(input: $input) { success } }`,
+		map[string]any{"input": map[string]any{"id": id, "issueId": issueID, "body": body}}, &out)
+	if err == nil && !out.CommentCreate.Success {
+		err = errors.New("Linear no confirmó el comentario")
+	}
+	return err
+}
+
 // Move cambia la tarea de estado.
 func (c *Client) Move(ctx context.Context, issueID string, to State) error {
 	var out struct{ IssueUpdate struct{ Success bool } }

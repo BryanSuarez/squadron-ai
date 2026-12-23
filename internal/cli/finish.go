@@ -95,14 +95,28 @@ func (a app) linearFinish(ctx context.Context, args []string) error {
 		return err
 	}
 	summary := strings.TrimSpace(string(text))
-	if blockers := finishBlockers(c, t, st, pulls, summary); len(blockers) > 0 {
+	criteria, err := criteriaOf(ctx, s, t)
+	if err != nil {
+		return err
+	}
+	blockers := finishBlockers(c, t, st, pulls, summary)
+	if c.TaskTypes[t.Type].Autonomy >= gate.Continuous {
+		// Nadie miró antes de construir: a cambio, otro proveedor tuvo que
+		// aprobar exactamente lo que se entrega y comprobar cada criterio.
+		missing, err := unproven(ctx, s, t, pulls, criteria)
+		if err != nil {
+			return err
+		}
+		blockers = append(blockers, missing...)
+	}
+	if len(blockers) > 0 {
 		if err := a.print(map[string]any{"finished": false, "blockers": blockers}); err != nil {
 			return err
 		}
 		return errReported
 	}
 
-	body := finishComment(summary, pulls)
+	body := finishComment(summary, criteria, pulls)
 	ahead := target.Ahead(state)
 	if *dryRun {
 		return a.print(map[string]any{"finished": false, "dryRun": true, "comment": body,
@@ -148,6 +162,18 @@ func (a app) linearFinish(ctx context.Context, args []string) error {
 		return err
 	}
 	out["taskState"] = t.State
+	// Una tarea que no se siguió paso a paso no necesita un avance al final.
+	steps, err := s.Progress(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	if len(steps) > 0 {
+		warning, err := track(ctx, c, s, t, store.ProgressEntry{Step: stepDone})
+		if err != nil {
+			return err
+		}
+		warn(out, warning)
+	}
 	return a.print(out)
 }
 
@@ -179,6 +205,27 @@ func closedInLinear(ctx context.Context, c *config.Config, t store.Task, to task
 	}
 	return fmt.Errorf("%s sigue en %s en Linear: ciérrala antes con sq linear finish -task %d, que comenta el resumen y la mueve a %s",
 		t.Ref, target.State.Name, t.ID, state.Name)
+}
+
+// unproven dice qué falta que compruebe otro proveedor: su aprobación del
+// último commit y cada criterio de aceptación. Un PR ya mergeado lo aprobó una
+// persona, pero eso no dice que la tarea cumpla lo que pedía.
+func unproven(ctx context.Context, s *store.Store, t store.Task, prs []github.PR, criteria []checked) ([]string, error) {
+	open := map[string]string{}
+	for _, pr := range prs {
+		if pr.State == "OPEN" {
+			open[pr.Ref()] = pr.HeadSHA
+		}
+	}
+	out := criteriaBlockers(criteria)
+	if len(prs) > 0 && len(open) == 0 {
+		return out, nil
+	}
+	latest, err := currentReviews(ctx, s, t)
+	if err != nil {
+		return nil, err
+	}
+	return append(missingReviews(latest, open), out...), nil
 }
 
 // finishBlockers es lo que falta para dar una tarea por terminada.
@@ -238,9 +285,19 @@ func checkSummary(summary string, codes bool) error {
 
 // finishComment arma el comentario. No lleva el estado de los PRs: si cambia
 // entre que el humano aprueba y se publica, el texto sigue siendo el mismo.
-func finishComment(summary string, prs []github.PR) string {
+func finishComment(summary string, criteria []checked, prs []github.PR) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "🤖 **Resumen de la tarea (SquadronAI)**\n\n%s\n", summary)
+	if len(criteria) > 0 {
+		b.WriteString("\n**Criterios de aceptación**\n")
+		for _, c := range criteria {
+			mark := map[string]string{criterionMet: "✅", criterionUnmet: "❌"}[c.State]
+			if mark == "" {
+				mark = "⬜"
+			}
+			fmt.Fprintf(&b, "- %s %s\n", mark, c.Text)
+		}
+	}
 	if len(prs) > 0 {
 		b.WriteString("\n**Pull requests**\n")
 		for _, pr := range prs {

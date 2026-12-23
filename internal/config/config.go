@@ -81,12 +81,12 @@ type Linear struct {
 	// FinishedState es el estado al que sq linear finish mueve una tarea
 	// terminada, para que QA o producto la tomen desde ahí.
 	FinishedState string `yaml:"finished_state"`
-	// BlockedState es el estado al que sq linear ask mueve una tarea que
-	// espera una respuesta.
-	BlockedState string `yaml:"blocked_state"`
 	// Comments: ask (por defecto) pide al humano aprobar cada resumen antes
 	// de comentarlo en la tarea; auto lo publica directo.
 	Comments string `yaml:"comments"`
+	// Progress mantiene en la tarea un comentario con el paso en que va la
+	// squad. Solo con comments: auto.
+	Progress bool `yaml:"progress"`
 }
 
 const (

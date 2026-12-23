@@ -41,7 +41,13 @@ Uso:
                                              crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
                                              -tech-lead enciende la revisión de PRs en esas organizaciones
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
-  sq start -ref AI-611                       toma una tarea de Linear: todo lo que un agente necesita, en una llamada
+  sq start -ref AI-611 [-by PROVEEDOR/MODELO]
+                                             toma una tarea de Linear: todo lo que un agente necesita, en una llamada
+  sq criteria set -task N [-file F|-]        los criterios de aceptación, uno por línea
+  sq criteria show -task N                   cada criterio y si otro proveedor lo comprobó
+  sq progress -task N -step PASO [-note T]   en qué paso va: actualiza el comentario de avance en Linear
+  sq review add -task N -by PROVEEDOR/MODELO [-pr owner/repo#N -sha COMMIT] [-input F|-]
+                                             registra la revisión de otro proveedor; sin ella no se cierra (nivel 3)
   sq repo list                               tus clones, con su rama base y sus verificaciones
   sq repo prepare -task N -repo R1,R2        copia de trabajo y rama de la tarea en cada repo
   sq repo clean [-task N] [-dry-run]         borra las copias de las tareas cerradas (o de una) sin perder trabajo
@@ -88,7 +94,6 @@ Linear (con tu API key personal):
   sq linear sweep [-state S] [-team AI]      tus tareas que sq aún no tiene (newCount)
   sq linear finish -task N [-file F|-] [-pr owner/repo#N,...] [-to ESTADO] [-dry-run]
                                              comenta el resumen para QA y producto y mueve la tarea a terminada
-  sq linear ask -task N [-file F|-]          pregunta en la tarea y la deja bloqueada hasta que respondan
 
 Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
 `
@@ -256,14 +261,20 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.linearSweep(ctx, rest)
 	case "start":
 		return a.start(ctx, rest)
+	case "criteria set":
+		return a.criteriaSet(ctx, rest)
+	case "criteria show":
+		return a.criteriaShow(ctx, rest)
+	case "progress":
+		return a.progress(ctx, rest)
+	case "review add":
+		return a.reviewAdd(ctx, rest)
 	case "repo list":
 		return a.repoList(ctx, rest)
 	case "repo prepare":
 		return a.repoPrepare(ctx, rest)
 	case "repo clean":
 		return a.repoClean(ctx, rest)
-	case "linear ask":
-		return a.linearAsk(ctx, rest)
 	case "linear finish":
 		return a.linearFinish(ctx, rest)
 	}
@@ -439,7 +450,7 @@ func (a app) configShow(args []string) error {
 			"planApprovalSizes": list(l.Policy.PlanApprovalSizes),
 		},
 		"linear": map[string]any{"teams": list(l.Linear.Teams), "sweepStates": list(l.Linear.SweepStates),
-			"finishedState": l.Linear.FinishedState, "comments": commentsMode(l.Linear), "blockedState": l.Linear.BlockedState},
+			"finishedState": l.Linear.FinishedState, "comments": commentsMode(l.Linear), "progress": l.Linear.Progress},
 		"repos":     map[string]any{"dirs": list(l.Repos.Dirs), "ignoredChecks": list(l.Repos.IgnoredChecks)},
 		"taskTypes": types,
 	})

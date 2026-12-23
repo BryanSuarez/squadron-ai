@@ -662,7 +662,7 @@ func TestHelpPerCommand(t *testing.T) {
 		switch f[1] {
 		case "version":
 			continue
-		case "doctor", "update", "trust", "delegate", "backup", "clean", "start": // comandos de una sola palabra
+		case "doctor", "update", "trust", "delegate", "backup", "clean", "start", "progress": // comandos de una sola palabra
 		default:
 			cmd = append(cmd, strings.Split(f[2], "|")[0])
 		}

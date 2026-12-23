@@ -28,6 +28,9 @@ type Result struct {
 	// design
 	Plan *Plan `json:"plan,omitempty"`
 
+	// review del trabajo propio: qué criterios de aceptación comprobó
+	Criteria []Criterion `json:"criteria,omitempty"`
+
 	// review
 	Verdict  string    `json:"verdict,omitempty"` // approve | request_changes
 	Findings []Finding `json:"findings,omitempty"`
@@ -48,6 +51,13 @@ type Subtask struct {
 	Role      string   `json:"role"`
 	Title     string   `json:"title"`
 	DependsOn []string `json:"dependsOn,omitempty"`
+}
+
+// Criterion es la comprobación de un criterio de aceptación de la tarea.
+type Criterion struct {
+	N        int    `json:"n"` // su número en la lista de la tarea
+	Met      bool   `json:"met"`
+	Evidence string `json:"evidence"` // cómo se comprobó
 }
 
 type Finding struct {

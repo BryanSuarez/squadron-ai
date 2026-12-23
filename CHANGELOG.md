@@ -14,6 +14,13 @@ El humano revisa el PR y decide el despliegue. Se activa por tipo de tarea, con
 
 - Skill `squadron-loop`: el recorrido completo. `squadron-tech-lead` queda para
   tareas grandes o instalaciones que aprueban cada paso.
+- Dos cabezas: otro proveedor analiza la tarea al mismo tiempo, sin conocer la
+  opinión del primero; donde no coinciden, decide la evidencia en el código.
+- `sq review add`: el veredicto del otro proveedor queda registrado sobre el
+  commit que leyó. En modo continuo, `sq linear finish` se niega sin su
+  aprobación del último commit; uno nuevo necesita otra revisión.
+- `sq progress`: un solo comentario en la tarea dice en qué paso va la squad,
+  qué ya hizo y si necesita algo. Se apaga con `linear.progress: false`.
 - `sq start -ref AI-123`: todo lo que un agente necesita para empezar, en una
   llamada de menos de un segundo. Solo toma tareas asignadas a ti y no repite
   una terminada.
@@ -22,12 +29,16 @@ El humano revisa el PR y decide el despliegue. Se activa por tipo de tarea, con
   y no copia un `.env` que nombre producción (lo dice en `envSkipped`).
 - `sq repo clean`: borra las copias de las tareas cerradas, solo si no se
   pierde nada (sin cambios sin guardar y con todo subido a GitHub).
-- `sq linear ask`: si falta una respuesta, la pregunta queda en la tarea y pasa
-  a `linear.blocked_state`. Al volver a ponerla en curso, la squad la retoma.
+- `sq criteria set | show`: los criterios de aceptación mandan. El otro
+  proveedor comprueba cada uno con evidencia y `sq linear finish` se niega si
+  queda alguno sin cumplir. El resumen en Linear los lista para QA.
+- Si falta una respuesta, la squad pregunta en el hilo del harness (T3 Code),
+  nunca en Linear; en la tarea solo se ve que está esperando.
 - `repos.ignored_checks`: checks de CI ajenos que no frenan un PR.
 
 ### Cambiado
 
+- La base pasa al formato 9. Antes de migrar queda una copia al lado.
 - Una tarea entregada puede volver a empezar: QA la devuelve y es la misma.
 - `sq linear finish` también cierra la tarea en sq.
 - `sq task move -to done` (o `closed`, si la entrega está aprobada) se niega

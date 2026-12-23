@@ -272,12 +272,12 @@ linear:
   # Al terminar una tarea, sq linear finish comenta un resumen para QA y
   # producto y la mueve a este estado. La key necesita permiso de escritura.
   finished_state: Finished
-  # Si la squad no puede seguir sin una respuesta, sq linear ask la pregunta en
-  # la tarea y la mueve aquí. Al volver a ponerla en curso, la retoma.
-  blocked_state: Blocked
   # ask: ves y apruebas cada resumen antes de que se comente, porque sale con
   # tu cuenta. auto: se publica directo cuando la entrega ya está aprobada.
   comments: ask
+  # Con comments: auto, un solo comentario en la tarea muestra en qué paso va
+  # la squad y se actualiza solo.
+  progress: true
 
 # Tus clones locales: de ahí salen el catálogo de repos y las copias de
 # trabajo de cada tarea (~/.squadron/worktrees). sq no toca tu checkout.

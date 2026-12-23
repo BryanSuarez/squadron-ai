@@ -261,7 +261,7 @@ func TestOpenBacksUpBeforeMigrating(t *testing.T) {
 	// Se simula una base de la versión anterior: sin las tablas de la
 	// última migración y con su número de versión.
 	prev := len(migrations) - 1
-	for _, stmt := range []string{"DROP TABLE lessons", "DROP TABLE shadow_reviews", fmt.Sprintf("PRAGMA user_version = %d", prev)} {
+	for _, stmt := range []string{"DROP TABLE progress", "DROP TABLE cross_reviews", "DROP TABLE criteria", fmt.Sprintf("PRAGMA user_version = %d", prev)} {
 		if _, err := s.db.ExecContext(ctx, stmt); err != nil {
 			t.Fatal(err)
 		}
