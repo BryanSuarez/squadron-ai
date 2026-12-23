@@ -132,6 +132,37 @@ func TestScanSkipsUnreadableLogs(t *testing.T) {
 	}
 }
 
+// Si el tech lead recortó el puntero, la tarea sale del archivo del encargo.
+func TestIdentifyFindsTheTaskInTheBrief(t *testing.T) {
+	brief := filepath.Join(t.TempDir(), "AI-947-data-analyst-1.md")
+	if err := os.WriteFile(brief, []byte("# Rol: data-analyst · SquadronAI\n\n## Tarea\n\n- Referencia: AI-947\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, c := range []struct{ name, text, ref string }{
+		{"puntero completo", "# Rol: reviewer · SquadronAI\n\n- Referencia: AI-1\n\nTu encargo completo está en `" + brief + "`.", "AI-1"},
+		{"puntero recortado", "# Rol: data-analyst · SquadronAI\n\nTu encargo completo está en `" + brief + "`.", "AI-947"},
+		{"encargo borrado", "# Rol: data-analyst · SquadronAI\n\nTu encargo completo está en `/no/existe.md`.", ""},
+	} {
+		if _, ref, ok := identify(c.text); !ok || ref != c.ref {
+			t.Errorf("%s: ref = %q, ok = %v; se esperaba %q", c.name, ref, ok, c.ref)
+		}
+	}
+}
+
+// claudeRun es un comando y su salida, como los guarda Claude Code.
+func claudeRun(id, command, at, output string) string {
+	return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-04T%[1]s.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":%[2]q,"name":"Bash","input":{"command":%[3]s}}]}}`+"\n"+
+		`{"type":"user","timestamp":"2026-12-04T%[1]s.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":%[2]q,"content":%[4]s}]}}`,
+		at, id, strconv.Quote(command), strconv.Quote(output))
+}
+
+// codexRun es un comando y su salida, como los guarda Codex.
+func codexRun(id, command, output string) string {
+	return fmt.Sprintf(`{"timestamp":"2026-12-04T03:00:00.000Z","payload":{"type":"custom_tool_call","call_id":%[1]q,"name":"exec","input":%[2]s}}`+"\n"+
+		`{"timestamp":"2026-12-04T03:00:00.000Z","payload":{"type":"custom_tool_call_output","call_id":%[1]q,"output":[{"type":"input_text","text":%[3]s}]}}`,
+		id, strconv.Quote(command), strconv.Quote(output))
+}
+
 // El hilo del tech lead no empieza con un encargo: se reconoce por la marca
 // que sq imprime, y su consumo se reparte entre las tareas que atendió.
 func TestScanClaudeChargesTheLeadThread(t *testing.T) {
@@ -141,18 +172,15 @@ func TestScanClaudeChargesTheLeadThread(t *testing.T) {
 	asst := func(id string, in, out int, at string) string {
 		return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-04T03:%s.000Z","message":{"id":%q,"model":"claude-opus-5-5","usage":{"input_tokens":%d,"cache_read_input_tokens":1000,"output_tokens":%d}}}`, at, id, in, out)
 	}
-	result := func(text string) string {
-		return `{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":` + strconv.Quote(text) + `}]}}`
-	}
 	log := strings.Join([]string{
 		`{"type":"user","timestamp":"2026-12-04T03:00:00.000Z","message":{"role":"user","content":"trabaja AI-1 con la squad"}}`,
-		asst("m1", 100, 10, "00:10"), // antes de la primera marca: es de la primera tarea
-		result(`{"queue": [{"thread": "` + a + `"}, {"thread": "` + b + `"}]}`), // un listado no dice en cuál trabaja
+		asst("m1", 100, 10, "00:10"), // justo antes de la primera marca: es de la primera tarea
+		claudeRun("c1", "sq task add -kind issue -ref AI-1 && sq task list", "03:00:11", `{"queue": [{"thread": "`+a+`"}, {"thread": "`+b+`"}]}`), // un listado no dice en cuál trabaja
 		asst("m2", 200, 20, "00:20"),
-		result(`{"task": {"ref": "AI-1", "thread": "` + a + `"}}`),
+		claudeRun("c2", "sq task move -id 1 -to analyzing", "03:00:21", `{"task": {"ref": "AI-1", "thread": "`+a+`"}}`),
 		asst("m3", 300, 30, "00:30"),
 		asst("m3", 300, 35, "00:31"), // el mismo mensaje repetido: vale el último, una vez
-		result(`{"task": {"thread": "` + b + `"}}`),
+		claudeRun("c3", "sq delegate -role team-pr-reviewer -task 2 -catalog c.json", "03:00:32", `{"task": {"thread": "`+b+`"}}`),
 		asst("m4", 400, 40, "00:40"),
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "lead.jsonl"), []byte(log), 0o600); err != nil {
@@ -180,16 +208,14 @@ func TestScanCodexChargesTheLeadThread(t *testing.T) {
 	total := func(in, cached, out int) string {
 		return fmt.Sprintf(`{"timestamp":"2026-12-04T03:00:00.000Z","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":%d,"cached_input_tokens":%d,"output_tokens":%d}}}}`, in, cached, out)
 	}
-	output := func(m string) string {
-		return `{"payload":{"type":"function_call_output","output":` + strconv.Quote(`{"thread": "`+m+`"}`) + `}}`
-	}
 	log := strings.Join([]string{
 		`{"payload":{"type":"turn_context","model":"gpt-6.2-sol"}}`,
 		`{"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"revisa los PRs pendientes"}]}}`,
 		total(1000, 400, 50), // 600 nuevos antes de la marca: van a la primera tarea
-		output(Mark("AI-1", created)),
+		codexRun("c1", "sq task classify -id 1 -type report", `{"thread": "`+Mark("AI-1", created)+`"}`),
 		total(3000, 1400, 150),
-		output(Mark("AI-2", created)),
+		codexRun("c2", "sq task show -id 9", `{"thread": "`+Mark("AI-9", created)+`"}`), // consultar otra no cambia de tarea
+		codexRun("c3", "sq task move -id 2 -to analyzing", `{"thread": "`+Mark("AI-2", created)+`"}`),
 		total(3500, 1500, 250),
 	}, "\n")
 	if err := os.WriteFile(filepath.Join(dir, "rollout-lead.jsonl"), []byte(log), 0o600); err != nil {
@@ -204,6 +230,63 @@ func TestScanCodexChargesTheLeadThread(t *testing.T) {
 	}
 	if r := recs[1]; r.Ref != "AI-2" || r.InputTokens != 400 || r.CachedTokens != 100 || r.OutputTokens != 100 {
 		t.Fatalf("AI-2 = %+v", r)
+	}
+}
+
+// Mirar una tarea no es dirigirla: una conversación que la consulta, o que lee
+// el hilo de la squad, no le carga su consumo. Pasó con AI-947: una consulta
+// le cobró 2 millones de tokens ajenos y la dejó sin presupuesto.
+func TestScanIgnoresThreadsThatOnlyLook(t *testing.T) {
+	m := Mark("AI-947", time.UnixMilli(1765000000000))
+	claude, codex := t.TempDir(), t.TempDir()
+	log := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-12-04T03:00:00.000Z","message":{"role":"user","content":"revisa cómo va AI-947"}}`,
+		`{"type":"assistant","timestamp":"2026-12-04T03:00:01.000Z","message":{"id":"m1","model":"claude-opus-5-6","usage":{"input_tokens":2000000,"output_tokens":90000}}}`,
+		claudeRun("c1", "sq task show -id 10", "03:00:02", `{"thread": "`+m+`"}`),
+		// El hilo de la squad, leído con otra herramienta: trae el comando y
+		// la marca en el texto, pero no los corrió esta conversación.
+		`{"type":"assistant","timestamp":"2026-12-04T03:00:03.000Z","message":{"role":"assistant","content":[{"type":"tool_use","id":"c2","name":"t3_thread_read","input":{"threadId":"x"}}]}}`,
+		`{"type":"user","timestamp":"2026-12-04T03:00:04.000Z","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c2","content":"$ sq task move -id 10 -to analyzing ` + m + `"}]}}`,
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(claude, "mira.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	log = strings.Join([]string{
+		`{"payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"revisa cómo va AI-947"}]}}`,
+		codexRun("c1", "sq task show -id 10", `{"thread": "`+m+`"}`),
+		`{"payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":5000,"output_tokens":50}}}}`,
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(codex, "rollout-mira.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if recs, _, err := ScanClaude(claude, time.Time{}); err != nil || len(recs) != 0 {
+		t.Fatalf("Claude: recs = %+v, err = %v", recs, err)
+	}
+	if recs, _, err := ScanCodex(codex, time.Time{}); err != nil || len(recs) != 0 {
+		t.Fatalf("Codex: recs = %+v, err = %v", recs, err)
+	}
+}
+
+// Si una conversación larga termina dirigiendo una tarea, se le cobra lo de
+// los últimos minutos (leerla, leer la skill), no todo lo que se habló antes.
+func TestScanDropsTheTalkBeforeTheTask(t *testing.T) {
+	dir := t.TempDir()
+	asst := func(id, at string, in int) string {
+		return fmt.Sprintf(`{"type":"assistant","timestamp":"2026-12-04T%s.000Z","message":{"id":%q,"model":"claude-opus-5-6","usage":{"input_tokens":%d}}}`, at, id, in)
+	}
+	log := strings.Join([]string{
+		`{"type":"user","timestamp":"2026-12-04T03:00:00.000Z","message":{"role":"user","content":"hola"}}`,
+		asst("m1", "03:00:00", 900000), // una hora antes, de otro tema
+		asst("m2", "03:55:00", 100),    // lee la tarea
+		claudeRun("c1", "sq task add -kind issue -ref AI-1 -title X", "04:00:00", `{"thread": "`+Mark("AI-1", time.UnixMilli(1765000000000))+`"}`),
+		asst("m3", "04:01:00", 20),
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "largo.jsonl"), []byte(log), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	recs, _, err := ScanClaude(dir, time.Time{})
+	if err != nil || len(recs) != 1 || recs[0].InputTokens != 120 || recs[0].Calls != 2 {
+		t.Fatalf("recs = %+v, err = %v", recs, err)
 	}
 }
 

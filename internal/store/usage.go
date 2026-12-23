@@ -2,6 +2,8 @@ package store
 
 import (
 	"context"
+	"database/sql"
+	"strings"
 	"time"
 
 	"github.com/BryanSuarez/squadron-ai/internal/usage"
@@ -10,16 +12,28 @@ import (
 // SaveUsage guarda o actualiza el consumo de cada agente; un registro que
 // siguió creciendo se reemplaza por su versión más nueva.
 func (s *Store) SaveUsage(ctx context.Context, recs []usage.Record) error {
+	return s.ReplaceUsage(ctx, nil, recs)
+}
+
+// ReplaceUsage guarda el consumo y además borra lo que un escaneo anterior le
+// cobró a una tarea por uno de los registros en read y el de ahora ya no: un
+// hilo que resultó no dirigir la tarea dejaría su gasto para siempre.
+func (s *Store) ReplaceUsage(ctx context.Context, read []string, recs []usage.Record) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {
 		return err
 	}
 	defer tx.Rollback()
+	if len(read) > 0 {
+		if err := dropLeads(ctx, tx, read); err != nil {
+			return err
+		}
+	}
 	for _, r := range recs {
 		_, err := tx.ExecContext(ctx,
 			`INSERT INTO usage (source, provider, model, role, ref, calls, input_tokens, cached_tokens, output_tokens, started_at, finished_at)
 			 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-			 ON CONFLICT (source) DO UPDATE SET model = excluded.model, calls = excluded.calls,
+			 ON CONFLICT (source) DO UPDATE SET model = excluded.model, role = excluded.role, ref = excluded.ref, calls = excluded.calls,
 			   input_tokens = excluded.input_tokens, cached_tokens = excluded.cached_tokens,
 			   output_tokens = excluded.output_tokens, finished_at = excluded.finished_at`,
 			r.Source, r.Provider, r.Model, r.Role, r.Ref, r.Calls, r.InputTokens, r.CachedTokens, r.OutputTokens,
@@ -29,6 +43,38 @@ func (s *Store) SaveUsage(ctx context.Context, recs []usage.Record) error {
 		}
 	}
 	return tx.Commit()
+}
+
+// dropLeads borra el consumo de tech lead que salió de los registros en read.
+func dropLeads(ctx context.Context, tx *sql.Tx, read []string) error {
+	again := make(map[string]bool, len(read))
+	for _, p := range read {
+		again[p] = true
+	}
+	rows, err := tx.QueryContext(ctx, `SELECT source FROM usage WHERE role = ?`, usage.LeadRole)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	var stale []string
+	for rows.Next() {
+		var source string
+		if err := rows.Scan(&source); err != nil {
+			return err
+		}
+		if path, _, ok := strings.Cut(source, usage.LeadSource); ok && again[path] {
+			stale = append(stale, source)
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return err
+	}
+	for _, source := range stale {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM usage WHERE source = ?`, source); err != nil {
+			return err
+		}
+	}
+	return nil
 }
 
 // UsageRow es el consumo agregado de un rol con un modelo.

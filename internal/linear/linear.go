@@ -1,6 +1,7 @@
-// Package linear lee tareas de Linear con su API GraphQL y la API key
-// personal del dev. Solo lee: lo que se escribe en Linear (comentarios,
-// estados) lo hace linear-ops, con la aprobación del humano.
+// Package linear habla con Linear por su API GraphQL y la API key personal
+// del dev: lee tareas y, al cerrar una, publica el resumen y la mueve de
+// estado (finish.go). Quién autoriza lo que se escribe lo decide sq, no este
+// paquete.
 //
 // La key nunca aparece en una salida ni en un error: se lee de una variable de
 // entorno o de un archivo privado, y viaja solo en la cabecera de la petición.

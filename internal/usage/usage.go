@@ -39,6 +39,8 @@ type Record struct {
 var (
 	roleRe = regexp.MustCompile(`# Rol: (\S+) · SquadronAI`)
 	refRe  = regexp.MustCompile(`- Referencia: (\S+)`)
+	// fileRe es el archivo del encargo que nombra el puntero de sq delegate.
+	fileRe = regexp.MustCompile("Tu encargo completo está en `([^`]+\\.md)`")
 )
 
 // identify extrae rol y referencia de un encargo de sq.
@@ -47,7 +49,18 @@ func identify(text string) (role, ref string, ok bool) {
 	if m == nil {
 		return "", "", false
 	}
-	if r := refRe.FindStringSubmatch(text); r != nil {
+	r := refRe.FindStringSubmatch(text)
+	if r == nil {
+		// El tech lead a veces recorta el puntero al delegar. El archivo del
+		// encargo lo escribió sq y dice de qué tarea es: sin esto, lo que
+		// gasta el especialista no contaría para el tope de ninguna.
+		if f := fileRe.FindStringSubmatch(text); f != nil {
+			if data, err := os.ReadFile(f[1]); err == nil {
+				r = refRe.FindStringSubmatch(string(data))
+			}
+		}
+	}
+	if r != nil {
 		ref = r[1]
 	}
 	return m[1], ref, true
@@ -98,6 +111,12 @@ func files(root string, since time.Time) (out, skipped []string) {
 	}
 	walk(root)
 	return out, skipped
+}
+
+// Logs son los registros que un escaneo desde since va a leer.
+func Logs(root string, since time.Time) []string {
+	out, _ := files(root, since)
+	return out
 }
 
 // lines recorre un .jsonl; las líneas de estos registros pueden ser enormes.

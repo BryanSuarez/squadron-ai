@@ -46,7 +46,7 @@ type Config struct {
 	Linear  Linear                 `yaml:"linear"`
 }
 
-// Linear configura la lectura directa de Linear (sq linear …).
+// Linear configura el acceso directo a Linear (sq linear …).
 type Linear struct {
 	// APIKeyEnv es la variable de entorno con la API key personal. Si no
 	// está definida, sq lee ~/.squadron/linear.key (con permisos 600).
@@ -55,7 +55,21 @@ type Linear struct {
 	SweepStates []string `yaml:"sweep_states"`
 	// Teams son las claves de equipo que se barren; vacío = todos.
 	Teams []string `yaml:"teams"`
+	// FinishedState es el estado al que sq linear finish mueve una tarea
+	// terminada, para que QA o producto la tomen desde ahí.
+	FinishedState string `yaml:"finished_state"`
+	// Comments: ask (por defecto) pide al humano aprobar cada resumen antes
+	// de comentarlo en la tarea; auto lo publica directo.
+	Comments string `yaml:"comments"`
 }
+
+const (
+	CommentsAsk  = "ask"
+	CommentsAuto = "auto"
+)
+
+// AsksToComment indica si el resumen pasa por el humano antes de publicarse.
+func (l Linear) AsksToComment() bool { return l.Comments != CommentsAuto }
 
 // Review configura la revisión de los PRs del equipo.
 type Review struct {
@@ -288,6 +302,9 @@ func (c *Config) Validate() error {
 		if !OwnerRe.MatchString(o) {
 			errs = append(errs, fmt.Errorf("review.orgs: %q no es una organización ni un usuario de GitHub", o))
 		}
+	}
+	if !slices.Contains([]string{"", CommentsAsk, CommentsAuto}, c.Linear.Comments) {
+		errs = append(errs, fmt.Errorf("linear.comments %q: se espera %q o %q", c.Linear.Comments, CommentsAsk, CommentsAuto))
 	}
 	for _, r := range c.Review.Repos {
 		owner, name, ok := strings.Cut(r, "/")

@@ -18,9 +18,11 @@ profiles:
   review:
     - codex/gpt-6.2-sol@high
     - claudeAgent/claude-opus-5-5@high
+  # El código se genera exclusivamente con Claude Opus 5.5. Si no está
+  # disponible en el proveedor configurado, sq bloquea el encargo en lugar de
+  # degradarlo silenciosamente a Sonnet u otro modelo.
   code:
-    - codex/gpt-6.2-sol@medium
-    - claudeAgent/claude-sonnet-5-5@high
+    - claudeAgent/claude-opus-5-5@high
   standard:
     - claudeAgent/claude-sonnet-5-5@medium
     - codex/gpt-6.1-terra@medium
@@ -115,7 +117,7 @@ roles:
     kind: research
   browser-qa:
     description: Prueba el flujo en la app y deja capturas como evidencia.
-    profile: standard
+    profile: code
     kind: test
   performance:
     description: Revisa latencia, consultas lentas y gasto en modelos.
@@ -255,7 +257,7 @@ review:
   # revisores, así que un PR de 15 000 líneas son unas 10 partes y 20 encargos.
   part_lines: 1500
 
-# Lectura directa de Linear (sq linear issue | mine | sweep) con tu API key
+# Linear directo (sq linear issue | mine | sweep | finish) con tu API key
 # personal. La key va en la variable api_key_env o en ~/.squadron/linear.key
 # con permisos 600; sq nunca la muestra ni la escribe en ningún lado.
 linear:
@@ -265,6 +267,12 @@ linear:
   sweep_states: [In Progress]
   # Claves de equipo a barrer; vacío = todos los equipos.
   teams: []
+  # Al terminar una tarea, sq linear finish comenta un resumen para QA y
+  # producto y la mueve a este estado. La key necesita permiso de escritura.
+  finished_state: Finished
+  # ask: ves y apruebas cada resumen antes de que se comente, porque sale con
+  # tu cuenta. auto: se publica directo cuando la entrega ya está aprobada.
+  comments: ask
 
 # Precios en dólares por millón de tokens, para que el tope en dólares
 # (policy.task_budget_usd) cuente. Sin precios rige solo el tope en tokens.

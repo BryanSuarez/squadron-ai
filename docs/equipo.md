@@ -214,8 +214,8 @@ reales. El flujo completo de Linear a PR para código funciona en modo copiloto
 
 ### Linear sin gastar tokens (opcional)
 
-Con tu API key personal de Linear, `sq` lee las tareas directo, sin pasar por
-un agente:
+Con tu API key personal de Linear, `sq` lee las tareas y las cierra directo,
+sin pasar por un agente. Para cerrarlas, la key necesita permiso de escritura:
 
 ```sh
 # Crea la key en Linear: Settings → Security & access → Personal API keys.
@@ -228,8 +228,13 @@ sq linear issue -id AI-123 -comments
 sq linear sweep                    # tus tareas en In Progress que sq aún no tiene
 ```
 
-`sq linear` solo lee. Los comentarios y cambios de estado los sigue haciendo
-`linear-ops` con tu aprobación.
+Al terminar una tarea, la squad corre `sq linear finish`: comenta un resumen
+corto para QA y producto (qué se hizo, cómo y dónde probarlo, los PRs) y mueve
+la tarea a `linear.finished_state`. Ves y apruebas cada comentario antes de que
+salga con tu cuenta; cuando confíes en ellos, `linear.comments: auto` los
+publica directo. `sq` se niega si la entrega no está aprobada, si un PR tiene
+el CI en rojo o si la tarea es de otra persona, y si QA ya la movió más
+adelante no la devuelve.
 
 Para que la squad tome sola tus tickets nuevos:
 

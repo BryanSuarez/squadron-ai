@@ -732,7 +732,8 @@ func (a app) prVerdict(ctx context.Context, args []string) error {
 
 // awaitPublish exige que el humano haya aprobado exactamente el texto que se
 // va a publicar. Si no, lo propone (una sola vez) y devuelve false.
-func (a app) awaitPublish(ctx context.Context, s *store.Store, dbPath string, t store.Task, text string, why []string) (bool, error) {
+// again es el comando que lo publica una vez aprobado.
+func (a app) awaitPublish(ctx context.Context, s *store.Store, dbPath string, t store.Task, text string, why []string, again string) (bool, error) {
 	d, err := s.LatestGate(ctx, t.ID, gate.Publish)
 	if err != nil {
 		return false, err
@@ -759,7 +760,7 @@ func (a app) awaitPublish(ctx context.Context, s *store.Store, dbPath string, t 
 	}
 	return false, a.print(map[string]any{
 		"posted": false, "needs": gate.Publish, "why": why, "draftPath": draft, "proposal": text, "proposalId": d.ProposalID,
-		"next": fmt.Sprintf("muestra la propuesta al humano, registra su respuesta con sq gate approve|reject -task %d -gate publish -proposal %d y vuelve a correr sq pr post", t.ID, d.ProposalID),
+		"next": fmt.Sprintf("muestra la propuesta al humano, registra su respuesta con sq gate approve|reject -task %d -gate publish -proposal %d y vuelve a correr %s", t.ID, d.ProposalID, again),
 	})
 }
 
@@ -835,7 +836,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 		body := fmt.Sprintf("🤖 **Revisión automatizada (SquadronAI)** · commit %s\n\n%s\n", short(pr.HeadSHA), strings.TrimSpace(string(text)))
 		// Un comentario libre no pasa por la revisión cruzada: lo decide
 		// siempre el humano, también en modo publish.
-		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, body, []string{"un comentario libre siempre lo aprueba el humano"}); !ok {
+		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, body, []string{"un comentario libre siempre lo aprueba el humano"}, "sq pr post"); !ok {
 			return err
 		}
 		rev := github.Review{CommitID: pr.HeadSHA, Body: body, Event: "COMMENT"}
@@ -891,7 +892,7 @@ func (a app) prPost(ctx context.Context, args []string) error {
 	}
 	human := len(why) > 0
 	if human {
-		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, fallback, why); !ok {
+		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, fallback, why, "sq pr post"); !ok {
 			return err
 		}
 		// Se publica exactamente lo que el humano aprobó: el texto completo,
