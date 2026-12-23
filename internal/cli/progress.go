@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"fmt"
+	"os"
 	"slices"
 	"strings"
 	"time"
@@ -128,8 +129,8 @@ func clock(d time.Duration) string {
 
 // track anota un paso y actualiza el comentario vivo en Linear. Que Linear no
 // responda no frena el trabajo: devuelve el aviso y se sigue.
-func track(ctx context.Context, c *config.Config, s *store.Store, t store.Task, id, note string) (warning string, err error) {
-	if err := s.AddProgress(ctx, t.ID, id, note); err != nil {
+func track(ctx context.Context, c *config.Config, s *store.Store, t store.Task, e store.ProgressEntry) (warning string, err error) {
+	if err := s.AddProgress(ctx, t.ID, e); err != nil {
 		return "", err
 	}
 	// Con comments: ask el humano aprueba cada texto; un avance que cambia a
@@ -192,7 +193,7 @@ func (a app) progress(ctx context.Context, args []string) error {
 	steps := stepsFor(c, t)
 	i := slices.IndexFunc(steps, func(s step) bool { return s.id == *name })
 	if *name == stepWaiting && t.Kind == task.KindIssue {
-		warning, err := track(ctx, c, s, t, stepWaiting, "")
+		warning, err := track(ctx, c, s, t, store.ProgressEntry{Step: stepWaiting})
 		if err != nil {
 			return err
 		}
@@ -207,7 +208,7 @@ func (a app) progress(ctx context.Context, args []string) error {
 		}
 		return fmt.Errorf("%w: paso %q: en %s se espera uno de %s", errUsage, *name, t.Ref, strings.Join(names, ", "))
 	}
-	warning, err := track(ctx, c, s, t, *name, strings.Join(strings.Fields(*note), " "))
+	warning, err := track(ctx, c, s, t, store.ProgressEntry{Step: *name, Note: strings.Join(strings.Fields(*note), " ")})
 	if err != nil {
 		return err
 	}
@@ -228,12 +229,39 @@ func vendor(s string) string {
 	return s
 }
 
-// author es quien escribe en modo continuo: el primer modelo del perfil code.
-func author(c *config.Config) string {
-	if len(c.Profiles["code"]) == 0 {
-		return ""
+// authors son las casas que escribieron la tarea: quien dijo tomarla con sq
+// start y el cliente desde el que corre este comando, que es quien trabaja.
+// Solo si no se sabe ninguna de las dos se supone el perfil code.
+func authors(ctx context.Context, c *config.Config, s *store.Store, t store.Task) ([]string, error) {
+	steps, err := s.Progress(ctx, t.ID)
+	if err != nil {
+		return nil, err
 	}
-	return c.Profiles["code"][0]
+	var out []string
+	for _, e := range thisRound(steps) {
+		if e.Actor != "" {
+			out = append(out, vendor(e.Actor))
+		}
+	}
+	if client := currentClient(); client != "" {
+		out = append(out, client)
+	}
+	if len(out) == 0 && len(c.Profiles["code"]) > 0 {
+		out = append(out, vendor(c.Profiles["code"][0]))
+	}
+	return out, nil
+}
+
+// currentClient deduce la casa del agente que corre sq, por las variables que
+// su cliente deja en el entorno.
+func currentClient() string {
+	switch {
+	case os.Getenv("CLAUDE_CODE_SESSION_ID") != "" || os.Getenv("CLAUDECODE") != "":
+		return "anthropic"
+	case os.Getenv("CODEX_THREAD_ID") != "" || os.Getenv("CODEX_SESSION_ID") != "":
+		return "openai"
+	}
+	return ""
 }
 
 // reviewAdd registra el veredicto de otro proveedor sobre el trabajo propio.
@@ -261,9 +289,6 @@ func (a app) reviewAdd(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	if vendor(*by) == vendor(author(c)) {
-		return fmt.Errorf("%s es de la misma casa que quien escribe (%s): la revisión la hace otro proveedor", *by, author(c))
-	}
 	s, err := openStore(ctx, *dbPath)
 	if err != nil {
 		return err
@@ -275,6 +300,13 @@ func (a app) reviewAdd(ctx context.Context, args []string) error {
 	}
 	if t.Kind != task.KindIssue {
 		return fmt.Errorf("%s es la revisión de un PR del equipo: usa sq pr verdict", t.Ref)
+	}
+	wrote, err := authors(ctx, c, s, t)
+	if err != nil {
+		return err
+	}
+	if slices.Contains(wrote, vendor(*by)) {
+		return fmt.Errorf("%s es de la misma casa que quien escribe (%s): la revisión la hace otro proveedor", *by, strings.Join(wrote, ", "))
 	}
 	text, err := readInput(a.stdin, *input)
 	if err != nil {

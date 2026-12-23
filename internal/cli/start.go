@@ -23,6 +23,7 @@ func (a app) start(ctx context.Context, args []string) error {
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
 	dbPath := fs.String("db", "", "ruta de la base")
 	ref := fs.String("ref", "", "identificador de la tarea, por ejemplo AI-611")
+	by := fs.String("by", "", "quién la toma: proveedor/modelo; su revisión la hace otro proveedor")
 	if err := parse(fs, args); err != nil {
 		return err
 	}
@@ -82,7 +83,7 @@ func (a app) start(ctx context.Context, args []string) error {
 	for _, l := range lessons {
 		learned = append(learned, l.Text)
 	}
-	warning, err := track(ctx, c, s, t, codeSteps[0].id, "")
+	warning, err := track(ctx, c, s, t, store.ProgressEntry{Step: codeSteps[0].id, Actor: *by})
 	if err != nil {
 		return err
 	}
@@ -96,6 +97,9 @@ func (a app) start(ctx context.Context, args []string) error {
 		"reviewers": reviewers(c),
 		// Lo que el humano corrigió antes, y lo que ya se revisó de esta tarea.
 		"lessons": learned, "reviews": previous, "criteria": criteria,
+	}
+	if c.Linear.AsksToComment() && c.TaskTypes[t.Type].Autonomy >= gate.Continuous {
+		warning = "linear.comments: ask pide aprobar cada comentario: el avance no se ve en Linear y el cierre va a esperar al humano. En modo continuo usa linear.comments: auto"
 	}
 	warn(out, warning)
 	return a.print(out)
@@ -228,7 +232,7 @@ func (a app) repoPrepare(ctx context.Context, args []string) error {
 	if t, err = moveVia(ctx, s, t, "trabaja en "+*names, task.Planning, task.Implementing); err != nil {
 		return err
 	}
-	warning, err := track(ctx, c, s, t, "build", "en "+strings.ReplaceAll(*names, ",", ", "))
+	warning, err := track(ctx, c, s, t, store.ProgressEntry{Step: "build", Note: "en " + strings.ReplaceAll(*names, ",", ", ")})
 	if err != nil {
 		return err
 	}

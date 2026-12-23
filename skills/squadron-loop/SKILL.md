@@ -11,7 +11,7 @@ La rapidez sale de no esperar y de hacer cosas a la vez, nunca de saltarse una c
 
 ## 1. Tomar la tarea
 
-`sq start -ref <ID>` te da todo en una llamada: la tarea con sus comentarios, si escribe código (`writesCode`), los repos de esta máquina (`repos`: ruta, rama base, verificaciones), quién puede contrastar y revisar (`reviewers`) y lo que el humano corrigió antes (`lessons`: cúmplelo). No corras `sq doctor`, `sq config` ni otros comandos de preparación.
+`sq start -ref <ID> -by <tu proveedor>/<tu modelo>` te da todo en una llamada: la tarea con sus comentarios, si escribe código (`writesCode`), los repos de esta máquina (`repos`: ruta, rama base, verificaciones), quién puede contrastar y revisar (`reviewers`) y lo que el humano corrigió antes (`lessons`: cúmplelo). No corras `sq doctor`, `sq config` ni otros comandos de preparación.
 
 - `start: false`: responde `why` en una línea y termina.
 - `resumed: true`: ya se trabajó antes. Los comentarios nuevos y `reviews` dicen por qué volvió, por ejemplo algo que QA devolvió. Si hay un criterio nuevo, regístralo. Sigue desde ahí.

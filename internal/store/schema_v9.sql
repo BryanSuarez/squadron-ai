@@ -8,6 +8,7 @@ CREATE TABLE progress (
   task_id    INTEGER NOT NULL REFERENCES tasks (id),
   step       TEXT    NOT NULL,
   note       TEXT    NOT NULL DEFAULT '',
+  actor      TEXT    NOT NULL DEFAULT '',  -- proveedor/modelo que tomó la tarea
   created_at INTEGER NOT NULL
 );
 
@@ -31,9 +32,12 @@ CREATE TABLE cross_reviews (
 CREATE INDEX cross_reviews_task ON cross_reviews (task_id, pr, id);
 
 -- Criterios de aceptación de una tarea: la vara con la que se da por cumplida.
+-- Si la lista cambia, lo que se revisó antes (hasta after_review) comprobó otra
+-- cosa y deja de valer.
 CREATE TABLE criteria (
-  task_id INTEGER NOT NULL REFERENCES tasks (id),
-  n       INTEGER NOT NULL,
-  text    TEXT    NOT NULL,
+  task_id      INTEGER NOT NULL REFERENCES tasks (id),
+  n            INTEGER NOT NULL,
+  text         TEXT    NOT NULL,
+  after_review INTEGER NOT NULL,           -- id de la última revisión anterior
   PRIMARY KEY (task_id, n)
 );

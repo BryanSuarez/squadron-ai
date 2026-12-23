@@ -41,7 +41,8 @@ Uso:
                                              crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
                                              -tech-lead enciende la revisión de PRs en esas organizaciones
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
-  sq start -ref AI-611                       toma una tarea de Linear: todo lo que un agente necesita, en una llamada
+  sq start -ref AI-611 [-by PROVEEDOR/MODELO]
+                                             toma una tarea de Linear: todo lo que un agente necesita, en una llamada
   sq criteria set -task N [-file F|-]        los criterios de aceptación, uno por línea
   sq criteria show -task N                   cada criterio y si otro proveedor lo comprobó
   sq progress -task N -step PASO [-note T]   en qué paso va: actualiza el comentario de avance en Linear

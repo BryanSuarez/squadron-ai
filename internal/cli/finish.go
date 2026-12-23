@@ -168,7 +168,7 @@ func (a app) linearFinish(ctx context.Context, args []string) error {
 		return err
 	}
 	if len(steps) > 0 {
-		warning, err := track(ctx, c, s, t, stepDone, "")
+		warning, err := track(ctx, c, s, t, store.ProgressEntry{Step: stepDone})
 		if err != nil {
 			return err
 		}
@@ -208,8 +208,8 @@ func closedInLinear(ctx context.Context, c *config.Config, t store.Task, to task
 }
 
 // unproven dice qué falta que compruebe otro proveedor: su aprobación del
-// último commit y cada criterio de aceptación. Si los PRs ya están mergeados,
-// los aprobó una persona.
+// último commit y cada criterio de aceptación. Un PR ya mergeado lo aprobó una
+// persona, pero eso no dice que la tarea cumpla lo que pedía.
 func unproven(ctx context.Context, s *store.Store, t store.Task, prs []github.PR, criteria []checked) ([]string, error) {
 	open := map[string]string{}
 	for _, pr := range prs {
@@ -217,14 +217,15 @@ func unproven(ctx context.Context, s *store.Store, t store.Task, prs []github.PR
 			open[pr.Ref()] = pr.HeadSHA
 		}
 	}
+	out := criteriaBlockers(criteria)
 	if len(prs) > 0 && len(open) == 0 {
-		return nil, nil
+		return out, nil
 	}
 	latest, err := currentReviews(ctx, s, t)
 	if err != nil {
 		return nil, err
 	}
-	return append(missingReviews(latest, open), criteriaBlockers(criteria)...), nil
+	return append(missingReviews(latest, open), out...), nil
 }
 
 // finishBlockers es lo que falta para dar una tarea por terminada.

@@ -14,6 +14,10 @@ func loopEnv(t *testing.T) (prEnv, *linearBoard) {
 	t.Helper()
 	b := newLinearBoard(t)
 	cfg := filepath.Join(t.TempDir(), "squadron.yaml")
+	// Las pruebas pueden correr dentro de Claude Code o Codex.
+	for _, name := range []string{"CLAUDE_CODE_SESSION_ID", "CLAUDECODE", "CODEX_THREAD_ID", "CODEX_SESSION_ID"} {
+		t.Setenv(name, "")
+	}
 	yaml := "version: 1\nlinear:\n  comments: auto\nrepos:\n  dirs: [" + t.TempDir() + "]\ntask_types:\n"
 	for _, typ := range []string{"report", "code", "bug"} {
 		yaml += "  " + typ + ":\n    autonomy: 3\n"
@@ -258,5 +262,69 @@ func TestGuessType(t *testing.T) {
 	}
 	if got := guessType(linear.Issue{Title: "Falla al entrar", Labels: []string{"Bug"}}); got != "bug" {
 		t.Errorf("la etiqueta de Linear también cuenta: %q", got)
+	}
+}
+
+// Cambiar un criterio es pedir otra cosa: lo aprobado antes no la comprobó.
+func TestChangingTheCriteriaVoidsTheReview(t *testing.T) {
+	e, b := loopEnv(t)
+	b.title = "[Spike] X"
+	e.ok("", "start", "-ref", "AI-9")
+	e.ok("A\nB", "criteria", "set", "-task", "1")
+	e.ok(verdict("approve"), "review", "add", "-task", "1", "-by", "codexHub/gpt-6.3-astra")
+	if out := e.ok("- A\n- B", "criteria", "set", "-task", "1"); out["met"] != float64(2) {
+		t.Fatalf("repetir la misma lista no cambia nada: %v", out)
+	}
+	if out := e.ok("A\nB, pero otra cosa", "criteria", "set", "-task", "1"); out["met"] != float64(0) {
+		t.Fatalf("out = %v", out)
+	}
+	if r := e.sq("Qué se hizo: x", "linear", "finish", "-task", "1"); r.code == 0 || !strings.Contains(r.stdout, "falta que otro proveedor revise") {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+}
+
+// Que una persona haya mergeado no dice que la tarea cumpla lo que pedía.
+func TestMergedPRsStillNeedTheCriteria(t *testing.T) {
+	e, _ := loopEnv(t)
+	e.ok("", "start", "-ref", "AI-9")
+	e.gh.state, e.gh.sha = "MERGED", "aaaaaaaa1"
+	const summary = "Qué se hizo: x\nCómo probarlo: y\nDónde probarlo: z"
+	finish := []string{"linear", "finish", "-task", "1", "-pr", "acme/app#42"}
+	if r := e.sq(summary, finish...); r.code == 0 || !strings.Contains(r.stdout, "no tiene criterios de aceptación") {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+	e.ok("A\nB", "criteria", "set", "-task", "1")
+	e.ok(verdict("approve"), "review", "add", "-task", "1", "-pr", "acme/app#42", "-sha", "aaaaaaaa1", "-by", "codexHub/gpt-6.3-astra")
+	if out := e.ok(summary, finish...); out["taskState"] != "done" {
+		t.Fatalf("out = %v", out)
+	}
+}
+
+// Cuenta quien escribió de verdad, no el primer modelo de la configuración.
+func TestTheReviewerIsNotWhoeverActuallyWrote(t *testing.T) {
+	for _, c := range []struct {
+		name, by, env string
+		reviewer      string
+		ok            bool
+	}{
+		{"se supone el perfil code", "", "", "codexHub/gpt-6.3-astra", true},
+		{"la tomó Codex", "codexHub/gpt-6.3-astra", "", "codexHub/gpt-6.2-sol", false},
+		{"la tomó Codex y revisa Claude", "codexHub/gpt-6.3-astra", "", "claudeHub/claude-opus-5-6", true},
+		{"corre dentro de Codex", "", "CODEX_THREAD_ID", "codexHub/gpt-6.3-astra", false},
+		{"corre dentro de Claude", "", "CLAUDE_CODE_SESSION_ID", "claudeHub/claude-opus-5-6", false},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			e, b := loopEnv(t)
+			b.title = "[Spike] X"
+			if c.env != "" {
+				t.Setenv(c.env, "x")
+			}
+			e.ok("", "start", "-ref", "AI-9", "-by", c.by)
+			e.ok("A\nB", "criteria", "set", "-task", "1")
+			r := e.sq(verdict("approve"), "review", "add", "-task", "1", "-by", c.reviewer)
+			if (r.code == 0) != c.ok || (!c.ok && !strings.Contains(r.stderr, "misma casa")) {
+				t.Fatalf("code %d: %s", r.code, r.stderr)
+			}
+		})
 	}
 }
