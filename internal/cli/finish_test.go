@@ -13,6 +13,7 @@ import (
 // linearBoard simula en Linear una tarea que se comenta y se mueve.
 type linearBoard struct {
 	state    string
+	title    string
 	mine     bool
 	comments map[string]string // id → texto
 	moveFail bool
@@ -36,6 +37,7 @@ func newLinearBoard(t *testing.T) *linearBoard {
 		states := map[string]string{
 			"In Progress": `{"id":"s2","name":"In Progress","type":"started","position":2}`,
 			"Finished":    `{"id":"s3","name":"Finished","type":"started","position":3}`,
+			"Blocked":     `{"id":"s5","name":"Blocked","type":"started","position":3.5}`,
 			"Testing":     `{"id":"s4","name":"Testing","type":"started","position":4}`,
 		}
 		switch {
@@ -53,15 +55,18 @@ func newLinearBoard(t *testing.T) *linearBoard {
 				w.Write([]byte(`{"errors":[{"message":"Linear está caído"}]}`))
 				return
 			}
-			b.state = "Finished"
+			b.state = map[string]string{"s3": "Finished", "s5": "Blocked"}[in.StateID]
 			w.Write([]byte(`{"data":{"issueUpdate":{"success":true}}}`))
+		case strings.Contains(body.Query, "comments(first"):
+			title, _ := json.Marshal(b.title)
+			w.Write([]byte(`{"data":{"issue":{"identifier":"AI-9","title":` + string(title) + `,"state":{"name":"` + b.state + `","type":"started"},"team":{"key":"AI"},"labels":{"nodes":[]},"comments":{"nodes":[]}}}}`))
 		default:
 			mine := "false"
 			if b.mine {
 				mine = "true"
 			}
 			w.Write([]byte(`{"data":{"issue":{"id":"i1","identifier":"AI-9","url":"https://linear.app/AI-9","assignee":{"isMe":` + mine + `},
-"state":` + states[b.state] + `,"team":{"states":{"nodes":[` + states["In Progress"] + `,` + states["Finished"] + `,` + states["Testing"] + `]}}}}}`))
+"state":` + states[b.state] + `,"team":{"states":{"nodes":[` + states["In Progress"] + `,` + states["Finished"] + `,` + states["Blocked"] + `,` + states["Testing"] + `]}}}}}`))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -192,4 +197,39 @@ func TestLinearFinishChecksThePRs(t *testing.T) {
 			t.Fatalf("el comentario enlaza el PR: %s", body)
 		}
 	}
+}
+
+// Cerrar la tarea en sq exige que el equipo la vea terminada en Linear. Pasó
+// con AI-947: la squad dijo que había terminado y seguía en In Progress.
+func TestDoneNeedsTheTaskClosedInLinear(t *testing.T) {
+	b := newLinearBoard(t)
+	e := finishEnv(t, "report", "auto")
+	e.ok("", "task", "move", "-id", "1", "-to", "analyzing")
+	e.ok("qué se pide", "gate", "propose", "-task", "1", "-gate", "understanding")
+	e.ok("", "gate", "approve", "-task", "1", "-gate", "understanding", "-quote", "sí")
+	e.ok("", "task", "move", "-id", "1", "-to", "awaiting_human")
+	e.deliver()
+
+	for _, to := range []string{"done", "closed"} {
+		if r := e.sq("", "task", "move", "-id", "1", "-to", to); r.code == 0 || !strings.Contains(r.stderr, "sq linear finish -task 1") {
+			t.Fatalf("%s con la tarea abierta en Linear; code %d: %s", to, r.code, r.stderr)
+		}
+	}
+	// Con comments: auto, un solo comando comenta y mueve, sin otra pregunta.
+	out := e.ok("Qué se hizo: un informe.", "linear", "finish", "-task", "1")
+	if out["moved"] != true || out["taskState"] != "done" || len(b.comments) != 1 {
+		t.Fatalf("out = %v", out)
+	}
+}
+
+// Cancelar una tarea sin entrega, o no usar Linear, no exige cerrarla ahí.
+func TestClosingWithoutDeliveryDoesNotAskLinear(t *testing.T) {
+	newLinearBoard(t)
+	e := finishEnv(t, "report", "auto")
+	e.ok("", "task", "move", "-id", "1", "-to", "closed")
+
+	e = finishEnv(t, "report", "auto")
+	e.deliver()
+	t.Setenv("LINEAR_API_KEY", "")
+	e.ok("", "task", "move", "-id", "1", "-to", "closed")
 }

@@ -104,7 +104,7 @@ triage_roles: [fantasma]
 task_types:
   code:
     roles: [dev, otro]
-    autonomy: 3
+    autonomy: 4
   vacio:
     roles: []
 `
@@ -112,7 +112,7 @@ task_types:
 	if err == nil {
 		t.Fatal("se esperaba error")
 	}
-	for _, want := range []string{`triage_roles: el rol "fantasma"`, `task_types.code: el rol "otro"`, "autonomy 3", "task_types.vacio: sin roles"} {
+	for _, want := range []string{`triage_roles: el rol "fantasma"`, `task_types.code: el rol "otro"`, "autonomy 4", "task_types.vacio: sin roles"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("falta %q en:\n%v", want, err)
 		}

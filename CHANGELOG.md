@@ -3,6 +3,37 @@
 Lo que cambia en cada versión de `sq`, de la más nueva a la más vieja. Las
 versiones siguen `vMAYOR.MENOR.PARCHE`; `sq update` instala la última.
 
+## v0.8.0 — 2026-12-22
+
+### Nuevo: modo continuo
+
+Un solo agente toma la tarea de Linear y trabaja en bucle hasta terminarla,
+sin esperar a nadie: abre los PRs, comenta el resumen y la pasa a terminada.
+El humano revisa el PR y decide el despliegue. Se activa por tipo de tarea, con
+`task_types.<tipo>.autonomy: 3`; de fábrica sigue apagado.
+
+- Skill `squadron-loop`: el recorrido completo. `squadron-tech-lead` queda para
+  tareas grandes o instalaciones que aprueban cada paso.
+- `sq start -ref AI-123`: todo lo que un agente necesita para empezar, en una
+  llamada de menos de un segundo. Solo toma tareas asignadas a ti y no repite
+  una terminada.
+- `sq repo list` y `sq repo prepare`: encuentra tus clones (`repos.dirs`) y
+  crea, por tarea y repo, una copia de trabajo con su rama. No toca tu checkout
+  y no copia un `.env` que nombre producción (lo dice en `envSkipped`).
+- `sq repo clean`: borra las copias de las tareas cerradas, solo si no se
+  pierde nada (sin cambios sin guardar y con todo subido a GitHub).
+- `sq linear ask`: si falta una respuesta, la pregunta queda en la tarea y pasa
+  a `linear.blocked_state`. Al volver a ponerla en curso, la squad la retoma.
+- `repos.ignored_checks`: checks de CI ajenos que no frenan un PR.
+
+### Cambiado
+
+- Una tarea entregada puede volver a empezar: QA la devuelve y es la misma.
+- `sq linear finish` también cierra la tarea en sq.
+- `sq task move -to done` (o `closed`, si la entrega está aprobada) se niega
+  mientras la tarea siga abierta en Linear: primero va `sq linear finish`. Así
+  una tarea terminada siempre queda con su resumen y en su estado.
+
 ## v0.7.0 — 2026-12-22
 
 ### Al actualizar

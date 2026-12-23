@@ -209,8 +209,31 @@ encargo de ese rol. `sq lessons list` las muestra y `sq lessons retire` quita
 la que ya no aplica.
 
 Estado honesto: los informes y la revisión de PRs están probados con casos
-reales. El flujo completo de Linear a PR para código funciona en modo copiloto
-(tú apruebas cada paso) y se va a automatizar más.
+reales. El modo continuo para código es nuevo: empieza con tareas chicas.
+
+### Modo continuo: la squad no te espera
+
+De fábrica apruebas cada paso (copiloto). Para que una tarea se resuelva sola,
+agrega esto a tu `~/.squadron/squadron.yaml`:
+
+```yaml
+task_types:
+  report: {autonomy: 3}
+  code: {autonomy: 3}
+  bug: {autonomy: 3}
+linear:
+  comments: auto
+```
+
+Mueves tu tarea a In Progress y un agente trabaja hasta dejar los PRs en verde,
+el resumen comentado y la tarea en Finished. Tú revisas y mergeas el PR; nunca
+mergea ni despliega solo. Si le falta una respuesta, la pregunta en la tarea y
+la pasa a Blocked: contestas en un comentario, la vuelves a poner en In
+Progress y sigue. Puedes mover varias a la vez: cada una trabaja en su propia
+copia de los repos (`~/.squadron/worktrees`), sin tocar tu checkout.
+
+Necesita tu API key de Linear con permiso de escritura y tus clones en
+`~/Projects` (o donde diga `repos.dirs`).
 
 ### Linear sin gastar tokens (opcional)
 

@@ -52,13 +52,17 @@ func TestParse(t *testing.T) {
 	}
 }
 
-// Una tarea fallida se puede reintentar; una entregada es final.
+// Una tarea fallida se puede reintentar, y una entregada puede volver: QA la
+// devuelve y sigue siendo la misma tarea de Linear.
 func TestFailedTasksCanBeRetried(t *testing.T) {
 	if err := CanTransition(Failed, Queued); err != nil {
 		t.Fatal(err)
 	}
-	if err := CanTransition(Done, Queued); err == nil {
-		t.Fatal("done es final: lo que sigue es otra tarea")
+	if err := CanTransition(Done, Queued); err != nil {
+		t.Fatal(err)
+	}
+	if err := CanTransition(Done, Implementing); err == nil {
+		t.Fatal("una tarea entregada vuelve por queued, no a mitad de camino")
 	}
 	if !Failed.Closed() {
 		t.Fatal("failed sigue contando como tarea que no avanza sola")

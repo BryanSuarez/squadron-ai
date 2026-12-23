@@ -111,11 +111,14 @@ sq doctor [-catalog F]                         revisa la instalación; con el ca
 sq update [-check]                             última versión publicada
 sq config init | show | validate
 sq roles list                                  el escuadrón y sus instrucciones
+sq start -ref AI-123                           toma una tarea de Linear: todo el contexto en una llamada
+sq repo list | prepare                         tus clones, y una copia de trabajo por tarea y repo
 sq models resolve -role R [-avoid P]
 sq delegate -role R -catalog F [-task N] [-context F|-]
                                                encargo listo para delegate_task
 sq result check -role R < respuesta.md         valida la respuesta de un agente
 sq policy check -action plan|merge|deploy [...]
+sq repo clean [-task N] [-dry-run]             copias de trabajo de las tareas cerradas: borra solo lo que no pierde nada
 sq task add | list | show | classify | move
 sq step add
 sq gate propose | approve | reject | status | pending
@@ -127,7 +130,7 @@ sq skills install [-only NOMBRE]               skills para Claude y Codex
 sq templates export [-dir D]                   plantilla de PR, workflow y script del barrido
 sq pr sync | show | parts | verdict | post | merge | metrics | shadow
                                                revisión de los PRs del equipo
-sq linear issue | mine | sweep | finish        Linear directo con tu API key: leer tareas y cerrarlas con un resumen
+sq linear issue | mine | sweep | ask | finish  Linear directo con tu API key: leer tareas, preguntar y cerrarlas
 sq backup [-keep 14]                           copia consistente de la base
 sq clean [-older 720h]                         borra encargos y borradores viejos
 ```
@@ -265,9 +268,15 @@ revisión de PRs solo corre en la instalación del tech lead
   se repiten si GitHub responde a medias y errores de uso con una pista de
   ayuda.
 
+**Modo continuo (hecho):** mueves tu tarea a In Progress y un solo agente la
+resuelve en bucle —leer, construir, probar, corregir— hasta dejar los PRs en
+verde, el resumen comentado y la tarea en terminada (skill `squadron-loop`,
+nivel de autonomía 3). Si falta una respuesta, la pide en Linear y no deja a
+nadie esperando. Varias tareas avanzan a la vez, cada una en sus propias copias
+de trabajo. Mergear y desplegar lo decide una persona.
+
 Siguiente:
 
-3. Flujo de tareas de Linear hasta el PR sin intervención (webhook).
 5. Despliegue, vigilancia posterior y métricas por modelo y rol.
 6. Servidor MCP para usar `sq` desde cualquier cliente.
 

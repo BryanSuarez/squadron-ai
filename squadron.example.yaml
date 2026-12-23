@@ -166,7 +166,9 @@ triage_roles: [linear-ops, code-explorer, product-analyst]
 #
 # Autonomía: 0 copiloto (apruebas entendimiento, plan, entrega y despliegue),
 # 1 supervisado (entendimiento, plan y despliegue), 2 autónomo (entendimiento;
-# lo demás solo si la política escala). Súbela cuando `sq trust` lo sugiera.
+# lo demás solo si la política escala), 3 continuo (trabaja hasta terminar sin
+# preguntarte: revisas el PR y apruebas el despliegue). Súbela cuando `sq trust`
+# lo sugiera; el 3 lo eliges tú.
 task_types:
   report:
     description: Spike, investigación o informe con datos. Se entrega un informe; no se escribe código.
@@ -270,9 +272,19 @@ linear:
   # Al terminar una tarea, sq linear finish comenta un resumen para QA y
   # producto y la mueve a este estado. La key necesita permiso de escritura.
   finished_state: Finished
+  # Si la squad no puede seguir sin una respuesta, sq linear ask la pregunta en
+  # la tarea y la mueve aquí. Al volver a ponerla en curso, la retoma.
+  blocked_state: Blocked
   # ask: ves y apruebas cada resumen antes de que se comente, porque sale con
   # tu cuenta. auto: se publica directo cuando la entrega ya está aprobada.
   comments: ask
+
+# Tus clones locales: de ahí salen el catálogo de repos y las copias de
+# trabajo de cada tarea (~/.squadron/worktrees). sq no toca tu checkout.
+repos:
+  dirs: [~/Projects]
+  # Checks de CI ajenos que no deben frenar un PR, por su nombre exacto.
+  ignored_checks: []
 
 # Precios en dólares por millón de tokens, para que el tope en dólares
 # (policy.task_budget_usd) cuente. Sin precios rige solo el tope en tokens.

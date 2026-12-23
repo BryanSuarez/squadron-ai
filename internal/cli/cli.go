@@ -41,6 +41,10 @@ Uso:
                                              crea tu squadron.yaml (solo lo personal y los equipos de tu squad);
                                              -tech-lead enciende la revisión de PRs en esas organizaciones
   sq config validate                         valida tu squadron.yaml sobre los valores por defecto
+  sq start -ref AI-611                       toma una tarea de Linear: todo lo que un agente necesita, en una llamada
+  sq repo list                               tus clones, con su rama base y sus verificaciones
+  sq repo prepare -task N -repo R1,R2        copia de trabajo y rama de la tarea en cada repo
+  sq repo clean [-task N] [-dry-run]         borra las copias de las tareas cerradas (o de una) sin perder trabajo
   sq models resolve -role R [-avoid P]       modelo para un rol (lee el catálogo de T3 por stdin)
   sq policy check -action plan|merge|deploy  ¿hay que consultar al humano?
   sq task add -kind issue|pr-review -ref R -title T [-repo X]
@@ -84,6 +88,7 @@ Linear (con tu API key personal):
   sq linear sweep [-state S] [-team AI]      tus tareas que sq aún no tiene (newCount)
   sq linear finish -task N [-file F|-] [-pr owner/repo#N,...] [-to ESTADO] [-dry-run]
                                              comenta el resumen para QA y producto y mueve la tarea a terminada
+  sq linear ask -task N [-file F|-]          pregunta en la tarea y la deja bloqueada hasta que respondan
 
 Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
 `
@@ -249,6 +254,16 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.linearMine(ctx, rest)
 	case "linear sweep":
 		return a.linearSweep(ctx, rest)
+	case "start":
+		return a.start(ctx, rest)
+	case "repo list":
+		return a.repoList(ctx, rest)
+	case "repo prepare":
+		return a.repoPrepare(ctx, rest)
+	case "repo clean":
+		return a.repoClean(ctx, rest)
+	case "linear ask":
+		return a.linearAsk(ctx, rest)
 	case "linear finish":
 		return a.linearFinish(ctx, rest)
 	}
@@ -424,7 +439,8 @@ func (a app) configShow(args []string) error {
 			"planApprovalSizes": list(l.Policy.PlanApprovalSizes),
 		},
 		"linear": map[string]any{"teams": list(l.Linear.Teams), "sweepStates": list(l.Linear.SweepStates),
-			"finishedState": l.Linear.FinishedState, "comments": commentsMode(l.Linear)},
+			"finishedState": l.Linear.FinishedState, "comments": commentsMode(l.Linear), "blockedState": l.Linear.BlockedState},
+		"repos":     map[string]any{"dirs": list(l.Repos.Dirs), "ignoredChecks": list(l.Repos.IgnoredChecks)},
 		"taskTypes": types,
 	})
 }
@@ -740,6 +756,9 @@ func (a app) taskMove(ctx context.Context, args []string) error {
 	}
 	if err := gate.CheckMove(c, current.Kind, current.Type, st, gates); err != nil {
 		return fmt.Errorf("tarea %s: %w", current.Ref, err)
+	}
+	if err := closedInLinear(ctx, c, current, st, gates); err != nil {
+		return err
 	}
 	t, err := s.MoveTask(ctx, *id, st, *note)
 	if err != nil {

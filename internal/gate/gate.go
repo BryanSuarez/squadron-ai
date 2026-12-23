@@ -53,19 +53,27 @@ type Status map[Gate]string
 
 func (s Status) Approved(g Gate) bool { return s[g] == "approved" }
 
+// Continuous es el nivel en que la squad trabaja hasta terminar sin preguntar.
+const Continuous = 3
+
 // Levels describe cada nivel de autonomía.
 var Levels = map[int]string{
 	0: "copiloto: el humano aprueba entendimiento, plan, entrega y despliegue",
 	1: "supervisado: el humano aprueba entendimiento, plan y despliegue",
 	2: "autónomo: el humano aprueba el entendimiento; lo demás solo si la política escala",
+	3: "continuo: la squad trabaja hasta terminar sin preguntar; el humano revisa el PR y aprueba el despliegue",
 }
 
 // Required devuelve las compuertas obligatorias para un tipo de tarea y un
-// nivel. El entendimiento se exige siempre en las tareas propias: es la
-// lección de AI-611, donde un spike se planificó como desarrollo.
+// nivel. Hasta el nivel 2 el entendimiento se exige siempre en las tareas
+// propias: es la lección de AI-611, donde un spike se planificó como
+// desarrollo. El nivel 3 lo elige el humano para no ser el cuello de botella
+// (AI-947: 35 minutos para un análisis de 6).
 func Required(kind task.Kind, level int) []Gate {
 	if kind == task.KindPRReview {
-		if level >= 2 {
+		// El nivel 2 deja mergear lo que la política no escala. El continuo no
+		// lo hereda: en él, mergear siempre lo decide una persona.
+		if level == 2 {
 			return nil
 		}
 		return []Gate{Merge}
@@ -75,6 +83,10 @@ func Required(kind task.Kind, level int) []Gate {
 		return []Gate{Understanding, Plan, Delivery, Deploy}
 	case level == 1:
 		return []Gate{Understanding, Plan, Deploy}
+	case level >= Continuous:
+		// Lo que se puede deshacer no espera a nadie: el PR se revisa antes
+		// de mergear. Desplegar sí lo decide siempre una persona.
+		return []Gate{Deploy}
 	default:
 		return []Gate{Understanding}
 	}

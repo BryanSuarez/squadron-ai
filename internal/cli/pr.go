@@ -35,10 +35,10 @@ const reviewType = "review"
 func (a app) ghClient(c *config.Config) (*github.Client, string) {
 	if name := c.Review.BotTokenEnv; name != "" {
 		if tok := os.Getenv(name); tok != "" {
-			return github.New(a.gh, []string{"GH_TOKEN=" + tok}), "bot"
+			return github.New(a.gh, []string{"GH_TOKEN=" + tok}).Ignoring(c.Repos.IgnoredChecks), "bot"
 		}
 	}
-	return github.New(a.gh, nil), "humano"
+	return github.New(a.gh, nil).Ignoring(c.Repos.IgnoredChecks), "humano"
 }
 
 // errReviewOff: esta instalación no revisa PRs.
