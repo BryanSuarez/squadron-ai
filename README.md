@@ -127,7 +127,7 @@ sq skills install [-only NOMBRE]               skills para Claude y Codex
 sq templates export [-dir D]                   plantilla de PR, workflow y script del barrido
 sq pr sync | show | parts | verdict | post | merge | metrics | shadow
                                                revisión de los PRs del equipo
-sq linear issue | mine | sweep                 Linear directo con tu API key (solo lectura)
+sq linear issue | mine | sweep | finish        Linear directo con tu API key: leer tareas y cerrarlas con un resumen
 sq backup [-keep 14]                           copia consistente de la base
 sq clean [-older 720h]                         borra encargos y borradores viejos
 ```

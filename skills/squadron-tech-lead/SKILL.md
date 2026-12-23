@@ -58,7 +58,8 @@ Escribe un párrafo corto y concreto:
 1. `data-analyst` (o el especialista que corresponda) produce las cifras y el borrador.
 2. `reviewer` verifica las cifras con sus propias consultas; sq lo manda solo a otra familia que la de `data-analyst`.
 3. `documenter` pule el informe si hace falta.
-4. Entrega: compuerta `delivery` si el nivel la exige, luego `linear-ops` publica el enlace.
+4. Entrega: compuerta `delivery` si el nivel la exige.
+5. Cierra en Linear (ver **Cerrar la tarea en Linear**).
 
 ### code y bug
 
@@ -88,9 +89,27 @@ Tú no escribes código, pero sí juntas el trabajo y respondes por él:
 2. **Verificar.** Corre lint y pruebas del repo sobre la rama integrada. "Las pruebas pasan" lo dices solo con la salida a la vista.
 3. **Compuerta de entrega.** Corre `sq task move -id N -to pr_open` **antes** de empujar: si la compuerta `delivery` es obligatoria y no está aprobada, sq se niega. Entonces `sq gate propose -task N -gate delivery` con el resumen (qué cambió, cómo se probó, riesgos, `sq policy check -action merge -files ... -lines ...`), muéstralo al humano y espera. Nunca empujes ni abras un PR sin que ese `sq task move` haya pasado.
 4. **Publicar.** Con la compuerta pasada: `git push -u origin <rama>` y abre el PR con la skill `preparar-pr` (descripción, tarea enlazada, revisor). `documenter` puede escribir la descripción donde el tipo lo permita.
-5. `linear-ops` deja el enlace del PR en la tarea.
+5. **Cerrar en Linear** cuando los PRs estén mergeados, o abiertos con el CI en verde y desplegados donde QA los pueda probar.
 
-En `report` no hay ramas: el entregable es el informe, la compuerta `delivery` va antes de publicarlo (`sq task move -to done` se niega sin ella) y `linear-ops` lo enlaza.
+En `report` no hay ramas: el entregable es el informe y la compuerta `delivery` va antes de publicarlo (`sq task move -to done` se niega sin ella).
+
+## Cerrar la tarea en Linear
+
+Lo último de toda tarea, antes de `sq task move -to done`. QA y producto leen este comentario para saber qué se hizo y cómo seguir; escríbelo para ellos, no para un dev: frases cortas, sin rutas de archivos, sin nombres de funciones y sin secretos.
+
+```markdown
+**Qué se hizo:** qué cambia para el usuario, en una o dos frases.
+**Cómo probarlo:** pasos concretos y qué debería pasar.
+**Dónde probarlo:** ambiente, enlace o rama desplegada.
+**A tener en cuenta:** límites, pendientes o riesgos. Si no hay, quita esta línea.
+```
+
+`sq linear finish -task N -pr owner/repo#12,owner/otro#34 < resumen.md` (en `report`, sin `-pr` y solo con «Qué se hizo»). sq comprueba que la entrega esté aprobada, que cada PR esté mergeado o en verde y que la tarea sea del humano; comenta el resumen y la mueve al estado de terminada (`linear.finished_state`).
+
+- `needs: publish`: muéstrale `proposal` al humano, registra sus palabras con `sq gate approve|reject -task N -gate publish -proposal <proposalId> -quote "..."` y repite el comando con el mismo archivo.
+- `blockers`: todavía no está terminada. Resuélvelos; no la muevas por otra vía.
+- «Dónde probarlo» tiene que ser cierto: si no está desplegada, dilo y pregunta al humano antes de cerrar. Una tarea que QA no puede probar vuelve.
+- `note`: alguien ya la movió más adelante. El comentario quedó puesto; no la devuelvas.
 
 ## Retomar una tarea
 

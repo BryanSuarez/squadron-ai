@@ -1,0 +1,214 @@
+package cli
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"github.com/BryanSuarez/squadron-ai/internal/config"
+	"github.com/BryanSuarez/squadron-ai/internal/gate"
+	"github.com/BryanSuarez/squadron-ai/internal/github"
+	"github.com/BryanSuarez/squadron-ai/internal/review"
+	"github.com/BryanSuarez/squadron-ai/internal/store"
+	"github.com/BryanSuarez/squadron-ai/internal/task"
+)
+
+// maxSummary es el largo máximo del resumen: lo leen QA y producto, no es el
+// informe ni la descripción del PR.
+const maxSummary = 2000
+
+func commentsMode(l config.Linear) string {
+	if l.AsksToComment() {
+		return config.CommentsAsk
+	}
+	return config.CommentsAuto
+}
+
+// linearFinish cierra una tarea en Linear: comenta un resumen para QA y
+// producto y la mueve al estado de terminada. Se niega si la entrega no está
+// aprobada, si un PR no está bien o si la tarea es de otra persona.
+func (a app) linearFinish(ctx context.Context, args []string) error {
+	fs := flags("linear finish")
+	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
+	dbPath := fs.String("db", "", "ruta de la base")
+	id := fs.Int64("task", 0, "id de la tarea")
+	file := fs.String("file", "-", "resumen en Markdown; - = stdin")
+	prs := fs.String("pr", "", "PRs de la tarea separados por coma: owner/repo#N")
+	to := fs.String("to", "", "estado de Linear; vacío = linear.finished_state")
+	dryRun := fs.Bool("dry-run", false, "mostrar el comentario y el cambio de estado sin escribir en Linear")
+	if err := parse(fs, args); err != nil {
+		return err
+	}
+	if err := required(fs, "task"); err != nil {
+		return err
+	}
+	c, err := loadConfig(*cfgPath)
+	if err != nil {
+		return err
+	}
+	if *to == "" {
+		*to = c.Linear.FinishedState
+	}
+	if *to == "" {
+		return fmt.Errorf("%w: linear finish: indica -to o define linear.finished_state", errUsage)
+	}
+	s, err := openStore(ctx, *dbPath)
+	if err != nil {
+		return err
+	}
+	defer s.Close()
+	t, err := s.Task(ctx, *id)
+	if err != nil {
+		return err
+	}
+	if t.Kind != task.KindIssue {
+		return fmt.Errorf("%s es la revisión de un PR, no una tarea de Linear", t.Ref)
+	}
+	text, err := readInput(a.stdin, *file)
+	if err != nil {
+		return err
+	}
+	st, err := s.GateStatus(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	gh, _ := a.ghClient(c)
+	var pulls []github.PR
+	for _, ref := range splitList(*prs) {
+		repo, number, err := github.ParseRef(ref)
+		if err != nil {
+			return fmt.Errorf("%w: %v", errUsage, err)
+		}
+		pr, err := gh.PullRequest(ctx, repo, number)
+		if err != nil {
+			return err
+		}
+		pulls = append(pulls, pr)
+	}
+	cl, err := linearClient(c)
+	if err != nil {
+		return err
+	}
+	target, err := cl.Target(ctx, t.Ref)
+	if err != nil {
+		return err
+	}
+	if !target.Mine {
+		return fmt.Errorf("%s no está asignada a ti en Linear: sq solo cierra tus tareas", t.Ref)
+	}
+	state, err := target.Find(*to)
+	if err != nil {
+		return err
+	}
+	summary := strings.TrimSpace(string(text))
+	if blockers := finishBlockers(c, t, st, pulls, summary); len(blockers) > 0 {
+		if err := a.print(map[string]any{"finished": false, "blockers": blockers}); err != nil {
+			return err
+		}
+		return errReported
+	}
+
+	body := finishComment(summary, pulls)
+	ahead := target.Ahead(state)
+	if *dryRun {
+		return a.print(map[string]any{"finished": false, "dryRun": true, "comment": body,
+			"from": target.State.Name, "to": state.Name, "moves": !ahead, "url": target.URL})
+	}
+	if c.Linear.AsksToComment() {
+		why := []string{"el comentario sale con tu cuenta de Linear y lo lee todo el equipo (linear.comments: ask)"}
+		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, body, why, "sq linear finish con el mismo resumen"); !ok {
+			return err
+		}
+	}
+	// Primero el comentario: si el cambio de estado falla, repetir el comando
+	// encuentra el comentario ya puesto y solo mueve la tarea.
+	url, created, err := cl.Comment(ctx, target.ID, body)
+	if err != nil {
+		return fmt.Errorf("comentar en %s: %w", t.Ref, err)
+	}
+	out := map[string]any{"finished": true, "commentUrl": url, "commented": created,
+		"moved": false, "state": target.State.Name, "url": target.URL, "thread": t.Thread}
+	if ahead {
+		// QA o producto ya la movieron más adelante: devolverla la sacaría
+		// de su cola.
+		out["note"] = fmt.Sprintf("la tarea ya estaba en %s: no se movió a %s", target.State.Name, state.Name)
+		return a.print(out)
+	}
+	if err := cl.Move(ctx, target.ID, state); err != nil {
+		return fmt.Errorf("el resumen quedó comentado, pero no se pudo mover %s a %s (repite el comando): %w", t.Ref, state.Name, err)
+	}
+	out["moved"], out["state"] = true, state.Name
+	return a.print(out)
+}
+
+// finishBlockers es lo que falta para dar una tarea por terminada.
+func finishBlockers(c *config.Config, t store.Task, st gate.Status, prs []github.PR, summary string) []string {
+	var out []string
+	codes := gate.TypeWritesCode(c, t.Type)
+	switch {
+	case t.Type == "":
+		out = append(out, "la tarea no está clasificada: corre sq task classify")
+	case slices.Contains(gate.ForType(c, t.Kind, t.Type), gate.Delivery) && !st.Approved(gate.Delivery):
+		out = append(out, "el humano no ha aprobado la entrega: propónla con sq gate propose -gate delivery")
+	}
+	if codes && len(prs) == 0 {
+		out = append(out, "la tarea cambia código: indica sus PRs con -pr owner/repo#N")
+	}
+	for _, pr := range prs {
+		switch pr.State {
+		case "MERGED":
+		case "OPEN":
+			for _, b := range review.Preconditions(pr) {
+				out = append(out, pr.Ref()+": "+b)
+			}
+		default:
+			out = append(out, pr.Ref()+": se cerró sin mergear")
+		}
+	}
+	if err := checkSummary(summary, codes); err != nil {
+		out = append(out, err.Error())
+	}
+	return out
+}
+
+// checkSummary exige lo mínimo para que QA y producto puedan usarlo.
+func checkSummary(summary string, codes bool) error {
+	if summary == "" {
+		return errors.New("el resumen está vacío")
+	}
+	if n := utf8.RuneCountInString(summary); n > maxSummary {
+		return fmt.Errorf("el resumen tiene %d caracteres (tope %d): es para leer en un minuto; el detalle va en el PR", n, maxSummary)
+	}
+	need := []string{"Qué se hizo"}
+	if codes {
+		need = append(need, "Cómo probarlo", "Dónde probarlo")
+	}
+	lower := strings.ToLower(summary)
+	var missing []string
+	for _, n := range need {
+		if !strings.Contains(lower, strings.ToLower(n)) {
+			missing = append(missing, "«"+n+"»")
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("al resumen le falta %s: QA y producto lo necesitan para seguir", strings.Join(missing, ", "))
+	}
+	return nil
+}
+
+// finishComment arma el comentario. No lleva el estado de los PRs: si cambia
+// entre que el humano aprueba y se publica, el texto sigue siendo el mismo.
+func finishComment(summary string, prs []github.PR) string {
+	var b strings.Builder
+	fmt.Fprintf(&b, "🤖 **Resumen de la tarea (SquadronAI)**\n\n%s\n", summary)
+	if len(prs) > 0 {
+		b.WriteString("\n**Pull requests**\n")
+		for _, pr := range prs {
+			fmt.Fprintf(&b, "- [%s](%s)\n", pr.Ref(), pr.URL)
+		}
+	}
+	return b.String()
+}

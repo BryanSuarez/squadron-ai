@@ -78,10 +78,12 @@ Revisión de los PRs del equipo (solo el tech lead: review.enabled: true en su s
   sq pr metrics [-since 720h]                cuánto te libera la squad
   sq pr shadow [-ref owner/repo#N] [-reviewer LOGIN]   revisa en sombra un PR ya cerrado y compara con el humano
 
-Linear (solo lectura, con tu API key personal):
+Linear (con tu API key personal):
   sq linear issue -id AI-611 [-comments]     la tarea completa
   sq linear mine [-state S1,S2] [-team AI]   tus tareas asignadas (por defecto, las abiertas)
   sq linear sweep [-state S] [-team AI]      tus tareas que sq aún no tiene (newCount)
+  sq linear finish -task N [-file F|-] [-pr owner/repo#N,...] [-to ESTADO] [-dry-run]
+                                             comenta el resumen para QA y producto y mueve la tarea a terminada
 
 Opciones comunes: -config squadron.yaml, -db ~/.squadron/squadron.db
 `
@@ -247,6 +249,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.linearMine(ctx, rest)
 	case "linear sweep":
 		return a.linearSweep(ctx, rest)
+	case "linear finish":
+		return a.linearFinish(ctx, rest)
 	}
 	// sq task -h, sq pr --help: la ayuda del grupo.
 	if g := groupHelp(args[0]); g != "" && (len(rest) == 0 || isHelpFlag(rest[0])) {
@@ -419,7 +423,8 @@ func (a app) configShow(args []string) error {
 			"taskBudgetTokens": l.Policy.TaskBudgetTokens, "taskBudgetUsd": l.Policy.TaskBudgetUSD,
 			"planApprovalSizes": list(l.Policy.PlanApprovalSizes),
 		},
-		"linear":    map[string]any{"teams": list(l.Linear.Teams), "sweepStates": list(l.Linear.SweepStates)},
+		"linear": map[string]any{"teams": list(l.Linear.Teams), "sweepStates": list(l.Linear.SweepStates),
+			"finishedState": l.Linear.FinishedState, "comments": commentsMode(l.Linear)},
 		"taskTypes": types,
 	})
 }

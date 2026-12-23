@@ -3,6 +3,38 @@
 Lo que cambia en cada versión de `sq`, de la más nueva a la más vieja. Las
 versiones siguen `vMAYOR.MENOR.PARCHE`; `sq update` instala la última.
 
+## v0.7.0 — 2026-12-22
+
+### Al actualizar
+
+- Corre también `sq skills install`: la skill del tech lead cambió.
+- Escribir código exige Claude en tu T3. Si usas otro proveedor, define tu
+  perfil `code` en `~/.squadron/squadron.yaml`.
+
+### Nuevo
+
+- `sq linear finish`: al terminar una tarea comenta en Linear un resumen para
+  QA y producto (qué se hizo, cómo y dónde probarlo) y la mueve a
+  `linear.finished_state` (de fábrica, `Finished`). Se niega si la entrega no
+  está aprobada, si un PR no está bien o si la tarea es de otra persona, y no
+  devuelve una tarea que QA ya tomó. Con `linear.comments: ask` (de fábrica)
+  apruebas cada comentario antes de que salga con tu cuenta. La API key
+  necesita permiso de escritura.
+
+### Cambiado
+
+- Todo el código lo escribe Claude Opus 5.5 (`code`), también las pruebas de
+  `browser-qa`. Si no está disponible, `sq` detiene el encargo en vez de bajar
+  a otro modelo.
+
+### Corregido
+
+- Consultar una tarea ya no le carga el consumo de esa conversación: solo
+  cuenta el hilo que la dirige, y desde 15 minutos antes de empezar. Una
+  consulta podía dejar una tarea sin presupuesto.
+- El consumo de un especialista se asocia a su tarea aunque el tech lead haya
+  recortado el encargo al delegarlo.
+
 ## v0.6.0 — 2026-12-08
 
 ### Al actualizar

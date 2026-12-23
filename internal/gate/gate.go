@@ -92,11 +92,17 @@ func ForType(c *config.Config, kind task.Kind, taskType string) []Gate {
 	if !ok {
 		return required
 	}
-	codes := slices.ContainsFunc(tt.Roles, func(r string) bool { return writesCode(c.Roles[r].Kind) })
+	codes := TypeWritesCode(c, taskType)
 	deploys := slices.Contains(tt.Roles, deployRole)
 	return slices.DeleteFunc(required, func(g Gate) bool {
 		return (g == Plan && !codes) || (g == Deploy && !deploys)
 	})
+}
+
+// TypeWritesCode indica si un tipo de tarea termina en cambios de código: hay
+// PRs que comprobar antes de darla por terminada.
+func TypeWritesCode(c *config.Config, taskType string) bool {
+	return slices.ContainsFunc(c.TaskTypes[taskType].Roles, func(r string) bool { return writesCode(c.Roles[r].Kind) })
 }
 
 // deployRole es el único rol que despliega: sin él en el tipo de tarea no hay
