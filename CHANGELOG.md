@@ -3,6 +3,43 @@
 Lo que cambia en cada versión de `sq`, de la más nueva a la más vieja. Las
 versiones siguen `vMAYOR.MENOR.PARCHE`; `sq update` instala la última.
 
+## v0.9.0 — 2026-12-23
+
+La primera tarea de código real tardó 25 minutos: unos 5 de trabajo y 20
+esperando al otro modelo, que gastaba siete minutos por participación en unas
+cincuenta idas y vueltas de las que solo 40 segundos eran comandos. Con el
+encargo completo, la misma revisión tarda entre 2 y 4 minutos.
+
+### Nuevo
+
+- `sq brief -for contrast|review`: arma el encargo completo para el otro
+  proveedor —tarea, criterios, cambios, nota del autor, revisión anterior y
+  formato exacto de la respuesta— y lo deja listo para `delegate_task`. El
+  revisor ya no tiene que averiguar lo que el autor sabía, y sabe cómo trabajar
+  sin internet. Se niega si hay cambios sin commit.
+- `profiles.cross`: quién contrasta y revisa el trabajo propio, aparte de quién
+  revisa los PRs del equipo. Sin él vale `review`. De fábrica usa esfuerzo
+  medio: en la comparación con errores plantados que pasaban todas las pruebas
+  encontró los mismos que el alto, en menos de la mitad del tiempo.
+- El encargo del revisor pide leer cada `assert` nuevo: que las pruebas pasen no
+  dice que prueben.
+
+### Cambiado
+
+- El segundo análisis corre a la vez que el trabajo y ya no lo frena. La
+  revisión se pide apenas existe el commit, sin esperar al PR ni al CI.
+- Un criterio se juzga por lo que dice: un aviso medio no incumple «sin avisos
+  críticos ni altos». Un hallazgo importante necesita un caso concreto.
+- La squad nunca trabaja en `main`, `master` ni la rama base: `sq repo prepare`
+  y `sq brief` se niegan.
+- El comentario de avance junta construir y probar en un paso, y muestra el
+  segundo análisis en curso en vez de darlo por omitido.
+
+### Corregido
+
+- `sq review add` rechazaba la respuesta del revisor si decía `completed` en
+  lugar de `ok`; ahora acepta las dos.
+
 ## v0.8.0 — 2026-12-22
 
 ### Nuevo: modo continuo

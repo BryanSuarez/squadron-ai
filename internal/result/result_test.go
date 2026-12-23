@@ -148,3 +148,15 @@ func TestExtractRejectsASecondResultBlock(t *testing.T) {
 		t.Fatalf("got %s, err %v", got, err)
 	}
 }
+
+// En la primera tarea real el revisor dijo "completed": devolvérsela por esa
+// palabra costaba otra ronda.
+func TestParseAcceptsOtherWaysToSayDone(t *testing.T) {
+	r, err := Parse(`{"status":"Completed","summary":"x","verdict":"approve"}`, "review", nil)
+	if err != nil || r.Status != "ok" {
+		t.Fatalf("status %v, err %v", r, err)
+	}
+	if _, err := Parse(`{"status":"quizás","summary":"x","verdict":"approve"}`, "review", nil); err == nil {
+		t.Fatal("un estado que no dice que terminó no se acepta")
+	}
+}

@@ -23,12 +23,12 @@ type step struct{ id, label string }
 // steps son los pasos del modo continuo, en orden. Los leen personas que no
 // programan: dicen qué pasa, no cómo.
 var codeSteps = []step{
-	{"understand", "Entender la tarea"}, {"contrast", "Contrastar con otro modelo"}, {"build", "Construir"},
-	{"test", "Probar"}, {"review", "Revisión de otro modelo"}, {"close", "Cerrar"},
+	{"understand", "Entender la tarea"}, {stepContrast, "Contrastar con otro modelo"}, {"build", "Construir y probar"},
+	{"review", "Revisión de otro modelo"}, {"close", "Cerrar"},
 }
 
 var reportSteps = []step{
-	{"understand", "Entender la tarea"}, {"contrast", "Contrastar con otro modelo"}, {"write", "Escribir el informe"},
+	{"understand", "Entender la tarea"}, {stepContrast, "Contrastar con otro modelo"}, {"write", "Escribir el informe"},
 	{"review", "Revisión de otro modelo"}, {"close", "Cerrar"},
 }
 
@@ -36,6 +36,16 @@ var reportSteps = []step{
 const (
 	stepWaiting = "waiting"
 	stepDone    = "done"
+)
+
+const (
+	stepContrast = "contrast"
+	// stepAsked anota que se pidió el segundo análisis: corre a la vez que lo
+	// demás, así que no es el paso en que va la tarea.
+	stepAsked = "contrast_asked"
+	// stepTest era un paso aparte. Construir y probar es un mismo bucle, y
+	// los agentes no lo anotaban: se sigue aceptando como construir.
+	stepTest = "test"
 )
 
 func stepsFor(c *config.Config, t store.Task) []step {
@@ -58,6 +68,7 @@ func thisRound(all []store.ProgressEntry) []store.ProgressEntry {
 
 // progressComment arma el comentario vivo de la tarea.
 func progressComment(steps []step, entries []store.ProgressEntry, now time.Time) string {
+	entries, asked, contrasted := journey(steps, entries)
 	if len(entries) == 0 {
 		return ""
 	}
@@ -90,6 +101,13 @@ func progressComment(steps []step, entries []store.ProgressEntry, now time.Time)
 		switch {
 		case s.id == last.Step:
 			fmt.Fprintf(&b, "- ▶️ **%s**", s.label)
+		case s.id == stepContrast && contrasted != nil:
+			notes[s.id] = contrasted.Note
+			fmt.Fprintf(&b, "- ✅ %s", s.label) // corrió a la vez: su tiempo no se suma
+		case s.id == stepContrast && asked && last.Step != stepDone:
+			fmt.Fprintf(&b, "- 🔄 %s · a la vez que lo demás", s.label)
+		case s.id == steps[len(steps)-1].id && last.Step == stepDone:
+			fmt.Fprintf(&b, "- ✅ %s", s.label)
 		case seen:
 			fmt.Fprintf(&b, "- ✅ %s · %s", s.label, clock(took))
 		case at > i || last.Step == stepDone:
@@ -113,6 +131,28 @@ func progressComment(steps []step, entries []store.ProgressEntry, now time.Time)
 	}
 	b.WriteString("\n")
 	return b.String()
+}
+
+// journey separa el camino de la tarea del segundo análisis, que corre a la vez:
+// si llega cuando ya se está construyendo, la tarea no vuelve al paso 2.
+func journey(steps []step, all []store.ProgressEntry) (moves []store.ProgressEntry, asked bool, contrasted *store.ProgressEntry) {
+	order := func(id string) int { return slices.IndexFunc(steps, func(s step) bool { return s.id == id }) }
+	furthest := 0
+	for _, e := range all {
+		switch {
+		case e.Step == stepAsked:
+			asked = true
+			continue
+		case e.Step == stepTest:
+			e.Step = "build"
+		case e.Step == stepContrast && furthest > order(stepContrast):
+			contrasted = &e
+			continue
+		}
+		furthest = max(furthest, order(e.Step))
+		moves = append(moves, e)
+	}
+	return moves, asked, contrasted
 }
 
 // clock escribe una duración como la diría una persona.
@@ -169,7 +209,7 @@ func (a app) progress(ctx context.Context, args []string) error {
 	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
 	dbPath := fs.String("db", "", "ruta de la base")
 	id := fs.Int64("task", 0, "id de la tarea")
-	name := fs.String("step", "", "understand | contrast | build | test | write | review | close, o waiting si espera una respuesta del humano")
+	name := fs.String("step", "", "understand | contrast | build | write | review | close, o waiting si espera una respuesta del humano")
 	note := fs.String("note", "", "una frase para quien no programa: qué se decidió o encontró")
 	if err := parse(fs, args); err != nil {
 		return err
@@ -191,6 +231,9 @@ func (a app) progress(ctx context.Context, args []string) error {
 		return err
 	}
 	steps := stepsFor(c, t)
+	if *name == stepTest && gate.TypeWritesCode(c, t.Type) {
+		*name = "build"
+	}
 	i := slices.IndexFunc(steps, func(s step) bool { return s.id == *name })
 	if *name == stepWaiting && t.Kind == task.KindIssue {
 		warning, err := track(ctx, c, s, t, store.ProgressEntry{Step: stepWaiting})

@@ -120,11 +120,19 @@ func Parse(text, kind string, roleExists func(string) bool) (*Result, error) {
 	if err := json.Unmarshal(raw, &r); err != nil {
 		return nil, fmt.Errorf("el bloque JSON no es válido: %w", err)
 	}
+	if done, ok := synonyms[strings.ToLower(strings.TrimSpace(r.Status))]; ok {
+		r.Status = done
+	}
 	if err := r.Validate(kind, roleExists); err != nil {
 		return nil, err
 	}
 	return &r, nil
 }
+
+// synonyms son otras formas de decir que terminó. Devolverle la respuesta a un
+// agente por esta palabra cuesta minutos y no mejora nada: el veredicto y los
+// hallazgos se validan igual.
+var synonyms = map[string]string{"completed": "ok", "complete": "ok", "done": "ok", "success": "ok", "finished": "ok"}
 
 // Validate reporta todos los incumplimientos juntos, para que el agente los
 // corrija en una sola vuelta.

@@ -143,9 +143,15 @@ type reviewer struct {
 	Effort   string `json:"effort,omitempty"`
 }
 
+// reviewers son los modelos que contrastan y revisan el trabajo propio: el
+// perfil cross o, si no está, review.
 func reviewers(c *config.Config) []reviewer {
+	list := c.Profiles["cross"]
+	if len(list) == 0 {
+		list = c.Profiles["review"]
+	}
 	out := []reviewer{}
-	for _, s := range c.Profiles["review"] {
+	for _, s := range list {
 		if cand, err := models.ParseCandidate(s); err == nil {
 			out = append(out, reviewer{cand.Provider, cand.Model, cand.Effort})
 		}

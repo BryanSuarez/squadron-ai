@@ -167,10 +167,11 @@ func TestProgressIsOneLiveComment(t *testing.T) {
 	e, b := loopEnv(t)
 	e.ok("", "start", "-ref", "AI-9")
 	for _, c := range []struct{ step, note, want string }{
-		{"contrast", "coinciden en los repos", "paso 2 de 6"},
+		{"contrast", "coinciden en los repos", "paso 2 de 5"},
 		{"build", "", "- ✅ Contrastar con otro modelo · menos de 1 min — coinciden en los repos"},
-		{"test", "", "- ▶️ **Probar**"},
-		{"build", "", "paso 3 de 6"}, // una prueba falló: se vuelve a construir
+		{"test", "", "- ▶️ **Construir y probar**"}, // el nombre anterior sigue valiendo
+		{"review", "", "paso 4 de 5"},
+		{"build", "", "paso 3 de 5"}, // el revisor pidió cambios: se vuelve a construir
 	} {
 		e.ok("", "progress", "-task", "1", "-step", c.step, "-note", c.note)
 		if len(b.comments) != 1 || !strings.Contains(b.live(), c.want) {
@@ -182,8 +183,33 @@ func TestProgressIsOneLiveComment(t *testing.T) {
 	}
 	// Linear caído no frena el trabajo.
 	linearEndpoint = "http://127.0.0.1:1"
-	if out := e.ok("", "progress", "-task", "1", "-step", "test"); !strings.Contains(out["warning"].(string), "no se publicó el avance") {
+	if out := e.ok("", "progress", "-task", "1", "-step", "build"); !strings.Contains(out["warning"].(string), "no se publicó el avance") {
 		t.Fatalf("out = %v", out)
+	}
+}
+
+// El segundo análisis corre a la vez que lo demás: ni aparece como omitido
+// mientras corre, ni devuelve la tarea al paso 2 cuando llega.
+func TestContrastRunsAlongside(t *testing.T) {
+	e, b := loopEnv(t)
+	e.ok("", "start", "-ref", "AI-9")
+	e.ok("A\nB", "criteria", "set", "-task", "1")
+	out := e.ok("", "brief", "-task", "1", "-for", "contrast")
+	d := out["delegate"].(map[string]any)
+	target := d["target"].(map[string]any)
+	if target["providerInstanceId"] != "codexHub" && target["providerInstanceId"] != "codex" {
+		t.Fatalf("lo hace otra casa: %v", target)
+	}
+	if target["options"].(map[string]any)["reasoningEffort"] == nil || !strings.Contains(d["task"].(string), out["briefPath"].(string)) {
+		t.Fatalf("delegate = %v", d)
+	}
+	e.ok("", "progress", "-task", "1", "-step", "build")
+	if live := b.live(); !strings.Contains(live, "paso 3 de 5") || !strings.Contains(live, "- 🔄 Contrastar con otro modelo · a la vez") {
+		t.Fatalf("mientras corre:\n%s", live)
+	}
+	e.ok("", "progress", "-task", "1", "-step", "contrast", "-note", "coinciden")
+	if live := b.live(); !strings.Contains(live, "paso 3 de 5") || !strings.Contains(live, "- ✅ Contrastar con otro modelo — coinciden") {
+		t.Fatalf("al llegar:\n%s", live)
 	}
 }
 
@@ -223,7 +249,7 @@ func TestWaitingIsVisibleWithoutAskingInLinear(t *testing.T) {
 		t.Fatalf("out = %v, tablero = %+v", out, b)
 	}
 	e.ok("", "progress", "-task", "1", "-step", "build")
-	if strings.Contains(b.live(), "espera una respuesta") || !strings.Contains(b.live(), "paso 3 de 6") {
+	if strings.Contains(b.live(), "espera una respuesta") || !strings.Contains(b.live(), "paso 3 de 5") {
 		t.Fatalf("al responder sigue: %s", b.live())
 	}
 }

@@ -46,6 +46,8 @@ Uso:
   sq criteria set -task N [-file F|-]        los criterios de aceptación, uno por línea
   sq criteria show -task N                   cada criterio y si otro proveedor lo comprobó
   sq progress -task N -step PASO [-note T]   en qué paso va: actualiza el comentario de avance en Linear
+  sq brief -task N -for contrast|review [-note F|-] [-report F]
+                                             encargo listo para delegate_task: segundo análisis o revisión del otro proveedor
   sq review add -task N -by PROVEEDOR/MODELO [-pr owner/repo#N -sha COMMIT] [-input F|-]
                                              registra la revisión de otro proveedor; sin ella no se cierra (nivel 3)
   sq repo list                               tus clones, con su rama base y sus verificaciones
@@ -267,6 +269,8 @@ func (a app) dispatch(ctx context.Context, args []string) error {
 		return a.criteriaShow(ctx, rest)
 	case "progress":
 		return a.progress(ctx, rest)
+	case "brief":
+		return a.brief(ctx, rest)
 	case "review add":
 		return a.reviewAdd(ctx, rest)
 	case "repo list":

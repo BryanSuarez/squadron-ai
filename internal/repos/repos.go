@@ -275,6 +275,9 @@ func Prepare(ctx context.Context, r Repo, root, ref, title string) (Worktree, er
 		}
 		var err error
 		w.Branch, err = git(ctx, w.Worktree, "branch", "--show-current")
+		if err == nil && Protected(r, w.Branch) {
+			err = fmt.Errorf("%s está en %s: la squad nunca trabaja en la rama principal; vuelve a la rama de la tarea", w.Worktree, w.Branch)
+		}
 		return w, err
 	}
 	w.Branch, w.Created = Branch(ref, title), true
@@ -306,6 +309,12 @@ func Prepare(ctx context.Context, r Repo, root, ref, title string) (Worktree, er
 		}
 	}
 	return w, nil
+}
+
+// Protected dice si una rama es de todos: la base del repo, main o master. La
+// squad solo escribe en la rama de su tarea.
+func Protected(r Repo, branch string) bool {
+	return branch == r.Base || branch == "main" || branch == "master"
 }
 
 // copyEnv copia un .env de desarrollo si el destino todavía no existe. skipped
@@ -374,4 +383,63 @@ func Remove(ctx context.Context, dir string) error {
 	// Desde el repo principal: un worktree no se quita a sí mismo.
 	_, err = git(ctx, common, "worktree", "remove", dir)
 	return err
+}
+
+// Change es lo que una copia de trabajo cambia respecto de su rama base.
+type Change struct {
+	Repo
+	Worktree string `json:"worktree"`
+	Branch   string `json:"branch"`
+	SHA      string `json:"sha"`
+	Dirty    bool   `json:"dirty"` // tiene cambios sin commit
+	Stat     string `json:"stat"`
+	Diff     string `json:"diff"` // sin los archivos de bloqueo
+}
+
+// noLocks deja fuera del diff lo que nadie lee línea por línea.
+var noLocks = []string{".", ":(exclude,glob)**/*.lock", ":(exclude,glob)**/*.lockb", ":(exclude,glob)**/package-lock.json",
+	":(exclude,glob)**/pnpm-lock.yaml", ":(exclude,glob)**/go.sum"}
+
+// Changes lee las copias de trabajo que Prepare dejó en dir. Las que no
+// cambiaron nada no cuentan.
+func Changes(ctx context.Context, dir string) ([]Change, error) {
+	entries, err := os.ReadDir(dir)
+	if errors.Is(err, fs.ErrNotExist) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []Change
+	for _, e := range entries {
+		p := filepath.Join(dir, e.Name())
+		if info, err := os.Stat(filepath.Join(p, ".git")); err != nil || info.IsDir() {
+			continue
+		}
+		r, ok := read(ctx, p)
+		if !ok {
+			continue
+		}
+		c := Change{Repo: r, Worktree: p}
+		from := "origin/" + r.Base + "...HEAD"
+		var status string
+		for _, step := range []struct {
+			to   *string
+			args []string
+		}{
+			{&c.SHA, []string{"rev-parse", "HEAD"}},
+			{&c.Branch, []string{"branch", "--show-current"}},
+			{&status, []string{"status", "--porcelain"}},
+			{&c.Stat, []string{"diff", "--stat=160", from}},
+			{&c.Diff, append([]string{"diff", from, "--"}, noLocks...)},
+		} {
+			if *step.to, err = git(ctx, p, step.args...); err != nil {
+				return nil, err
+			}
+		}
+		if c.Dirty = status != ""; c.Stat != "" || c.Dirty {
+			out = append(out, c)
+		}
+	}
+	return out, nil
 }

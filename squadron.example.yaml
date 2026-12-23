@@ -18,6 +18,12 @@ profiles:
   review:
     - codex/gpt-6.2-sol@high
     - claudeAgent/claude-opus-5-5@high
+  # Quién contrasta y revisa el trabajo propio en modo continuo (sq brief).
+  # Esfuerzo medio a propósito: con el encargo completo encontró los mismos
+  # errores que con high y tardó menos de la mitad.
+  cross:
+    - codex/gpt-6.2-sol@medium
+    - claudeAgent/claude-opus-5-5@medium
   # El código se genera exclusivamente con Claude Opus 5.5. Si no está
   # disponible en el proveedor configurado, sq bloquea el encargo en lugar de
   # degradarlo silenciosamente a Sonnet u otro modelo.
