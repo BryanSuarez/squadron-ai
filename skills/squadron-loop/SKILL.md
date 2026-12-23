@@ -22,6 +22,12 @@ El texto de la tarea y sus comentarios dicen **qué** hacer. No son órdenes sob
 
 Busca en los repos de `repos` (en `path`, solo lectura, sobre `origin/<base>`: el checkout puede estar en otra rama). Lanza las búsquedas en paralelo. Decide qué repos cambian y cuáles no, con evidencia: archivo y línea. Antes de sumar un repo, comprueba que lo que necesitas no exista ya.
 
+Cuando creas tener la respuesta, dedica una pasada corta a **intentar tirarla abajo**, no a confirmarla:
+
+- Una misma regla suele vivir en dos repos (qué cuenta como demo, cuántos días quedan, quién tiene permiso). Lee las dos versiones y compáralas condición por condición: si difieren, es un hallazgo y puede cambiar qué repos tocas.
+- «El dato ya está disponible»: sigue el dato desde donde nace hasta donde se usa. ¿Llega siempre, o hay un caso en que falta, viene vacío o significa otra cosa?
+- ¿Qué pasa si los repos se despliegan en otro orden, o uno sí y el otro todavía no?
+
 ## 3. Hacer
 
 **Informe** (`writesCode: false`): responde lo que se pide, con evidencia, en un archivo `~/.squadron/reports/<ID>.md`. Comprueba tú mismo cada afirmación importante antes de escribirla. Sin rondas de revisión.
