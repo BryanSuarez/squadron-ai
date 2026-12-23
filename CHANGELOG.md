@@ -34,6 +34,8 @@ versiones siguen `vMAYOR.MENOR.PARCHE`; `sq update` instala la última.
   consulta podía dejar una tarea sin presupuesto.
 - El consumo de un especialista se asocia a su tarea aunque el tech lead haya
   recortado el encargo al delegarlo.
+- `sq` se compila con Go 1.26.12, que corrige tres vulnerabilidades de
+  `net/http` (GO-2026-7049, GO-2026-7051 y GO-2026-7052).
 
 ## v0.6.0 — 2026-12-08
 
