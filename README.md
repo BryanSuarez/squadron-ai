@@ -114,6 +114,7 @@ sq roles list                                  el escuadrón y sus instrucciones
 sq start -ref AI-123                           toma una tarea de Linear: todo el contexto en una llamada
 sq progress                                    en qué paso va una tarea: un comentario vivo en Linear
 sq criteria set | show                         criterios de aceptación y cuáles comprobó el otro proveedor
+sq brief                                       encargo completo para el otro proveedor: segundo análisis o revisión
 sq review add                                  revisión de otro proveedor sobre el trabajo propio
 sq repo list | prepare                         tus clones, y una copia de trabajo por tarea y repo
 sq models resolve -role R [-avoid P]

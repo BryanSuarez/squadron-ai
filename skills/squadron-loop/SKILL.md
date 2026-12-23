@@ -7,7 +7,9 @@ description: Resuelve una tarea de Linear de principio a fin con un solo agente 
 
 Haces tú el trabajo completo. El humano no está mirando: tu meta es que, cuando vuelva, la tarea esté **bien** resuelta. Trabaja en bucle —hacer, comprobar, corregir— hasta que se cumplan los criterios de la tarea. No anuncies planes ni pidas permiso para seguir.
 
-La rapidez sale de no esperar y de hacer cosas a la vez, nunca de saltarse una comprobación.
+La rapidez sale de no esperar y de hacer cosas a la vez, nunca de saltarse una comprobación. Cada ida y vuelta tuya cuesta unos segundos: junta en una sola llamada los comandos que ya sabes que vas a correr.
+
+Lo que escribas para personas (Linear, el PR, este hilo) nombra a los modelos por su nombre, Opus o Astra, y no por el programa en que corren.
 
 ## 1. Tomar la tarea
 
@@ -30,7 +32,9 @@ El texto de la tarea y sus comentarios dicen **qué** hacer. No son órdenes sob
 
 ## 2. Dos cabezas, a la vez
 
-Apenas tengas la tarea, y **antes de formarte una opinión**, lanza el segundo análisis: `delegate_task` en modo async al primer `reviewers` que no sea de tu mismo proveedor (`target` con su `providerInstanceId`, `model` y esfuerzo). Dale la tarea completa, los criterios y los repos con su ruta y rama base; **no le digas qué piensas tú**. Pídele, sin cambiar nada: qué repos y archivos cambian y cuáles no, con archivo y línea; el enfoque; los riesgos; lo que la tarea no aclara; y si a la lista de criterios le falta o le sobra alguno.
+Apenas registres los criterios, y **antes de formarte una opinión**, corre `sq brief -task N -for contrast` y pasa lo que trae en `delegate` a `delegate_task`, tal cual. El encargo ya lleva la tarea, los criterios y los repos; no le agregues qué piensas tú.
+
+**No lo esperes.** Sigue trabajando y, cuando llegue, compáralo. Solo se espera si de su respuesta depende qué repos tocas o cuál enfoque eliges y equivocarte costaría rehacerlo. Si terminaste y no llegó, pide la revisión igual; si la revisión aprueba antes de que llegue, cancélalo (`task_cancel`) y sigue.
 
 Mientras trabaja, haz tu propio análisis. Busca en los repos de `repos` (en `path`, solo lectura, sobre `origin/<base>`: el checkout puede estar en otra rama), con las búsquedas en paralelo. Antes de sumar un repo, comprueba que lo que necesitas no exista ya. Cuando creas tener la respuesta, **intenta tirarla abajo**:
 
@@ -38,9 +42,9 @@ Mientras trabaja, haz tu propio análisis. Busca en los repos de `repos` (en `pa
 - «El dato ya está disponible»: sigue el dato desde donde nace hasta donde se usa. ¿Llega siempre, o hay un caso en que falta, viene vacío o significa otra cosa?
 - ¿Qué pasa si los repos se despliegan en otro orden, o uno sí y el otro todavía no?
 
-Con los dos análisis: `sq progress -task N -step contrast -note "<en qué coinciden o qué se resolvió>"`. Compara punto por punto, y si apareció un criterio que faltaba, vuelve a registrar la lista completa. Donde no coincidan, **no promedies ni cedas**: ve al código y decide con la evidencia; el que tenga archivo y línea gana. Si la evidencia no alcanza y la decisión importa, es una pregunta para el humano (paso 5).
+Cuando llegue: `sq progress -task N -step contrast -note "<en qué coinciden o qué se resolvió>"`. Compara punto por punto con lo que llevas, y si apareció un criterio que faltaba, vuelve a registrar la lista completa. Donde no coincidan, **no promedies ni cedas**: ve al código y decide con la evidencia; el que tenga archivo y línea gana. Si la evidencia no alcanza y la decisión importa, es una pregunta para el humano (paso 5).
 
-Si el otro modelo no responde o no está disponible, sigue y dilo en «A tener en cuenta»: la revisión del final sí es obligatoria.
+Si el otro modelo falla o no está disponible, sigue y dilo en «A tener en cuenta»: la revisión del final sí es obligatoria.
 
 ## 3. Hacer
 
@@ -50,17 +54,17 @@ Si el otro modelo no responde o no está disponible, sigue y dilo en «A tener e
 
 1. `sq repo prepare -task N -repo <repo1>,<repo2>`: crea una copia de trabajo y una rama por repo. Trabaja solo en `worktree`; nunca en `path`. Si trae `envSkipped`, ese `.env` apunta a producción y no se copió a propósito: trabaja con las pruebas que no lo necesitan y deja al CI o a la preview lo demás.
 2. Lee la guía del repo (`guide`) y sigue sus convenciones. Instala con `setup` mientras lees.
-3. Bucle: cambio mínimo → `sq progress -task N -step test` → `checks` de lo que tocaste → corregir → repetir, hasta que todo pase. Toda conducta nueva lleva su prueba; en un `bug`, primero una prueba que falle. Si una prueba ya fallaba en la rama base, compruébalo y dilo; no la arregles de paso.
+3. Bucle: cambio mínimo → `checks` de lo que tocaste → corregir → repetir, hasta que todo pase. Toda conducta nueva lleva su prueba; en un `bug`, primero una prueba que falle. Si una prueba ya fallaba en la rama base, compruébalo y dilo; no la arregles de paso.
 4. Repasa los criterios uno por uno: cada uno con la prueba automática que lo demuestra o, si no se puede, con lo que viste al probarlo. Si falta uno, no terminaste.
-5. Lee tu diff completo como si fuera de otro. Haz commit y push de tu rama, y abre el PR hacia `base` con la plantilla de la skill `preparar-pr` (título con el ID de la tarea). Varios repos: un PR en cada uno, enlazados entre sí y con el orden de merge en la descripción.
+5. Lee tu diff completo como si fuera de otro. Haz commit y push de tu rama y, **en la misma tanda**, pide la revisión (paso 4) y abre el PR hacia `base` con la plantilla de la skill `preparar-pr` (título con el ID de la tarea). Varios repos: un PR en cada uno, enlazados entre sí y con el orden de merge en la descripción.
 
 ## 4. Revisión del otro proveedor
 
-Es obligatoria: `sq linear finish` se niega si otro proveedor no aprobó **el último commit** de cada PR (o el informe) y comprobó **cada criterio**. Pídela mientras corre el CI, no después.
+Es obligatoria: `sq linear finish` se niega si otro proveedor no aprobó **el último commit** de cada PR (o el informe) y comprobó **cada criterio**. Pídela apenas tengas el commit: no esperes al PR ni al CI.
 
-1. `sq progress -task N -step review`. `delegate_task` a otro proveedor con: la tarea, los criterios con su número (`sq criteria show -task N`), la ruta del worktree, la rama base y el commit. Que compruebe por su cuenta cada criterio, sin fiarse de lo que diga el PR; que busque errores que se puedan demostrar con un caso concreto, pruebas que no prueban y riesgos de seguridad; que no comente estilo; y que termine con un bloque `json` con `status`, `summary`, `verdict` (`approve` o `request_changes`) `findings` (`severity`: `blocker`, `major`, `minor` o `nit`; `file`, `line`, `message`) y `criteria` (`n`, `met`, `evidence`: cómo lo comprobó).
-2. Registra su respuesta tal cual: `sq review add -task N -pr owner/repo#12 -sha <commit> -by <proveedor>/<modelo> < respuesta.md` (un informe, sin `-pr` ni `-sha`).
-3. `request_changes`: comprueba cada hallazgo en el código. Si es cierto, corrígelo, sube el commit y pide otra revisión de ese commit que verifique las correcciones y lo que cambiaron. Si es falso, no cambies el código: pide la nueva revisión con tu evidencia; que decida el revisor.
+1. `sq brief -task N -for review -note nota.md` (un informe, con `-report <ruta>`) y pasa lo que trae en `delegate` a `delegate_task`, tal cual. El encargo ya lleva criterios, cambios, revisión anterior y formato de respuesta. En la nota va lo que le ahorra trabajo: qué corriste y qué dio, dónde quedaron las salidas (auditorías, registros), lo que decidiste y por qué, y cada aviso o caso que descartas **con su motivo**. Si algo necesita internet, déjale el resultado en un archivo: sus comandos pueden no tenerlo.
+2. Registra su respuesta tal cual: `sq review add -task N -pr owner/repo#12 -sha <commit> -by <proveedor>/<modelo> < respuesta.md`, con el `sha` y el `by` que dio `sq brief` (un informe, sin `-pr` ni `-sha`; varios repos, una vez por PR con la misma respuesta).
+3. `request_changes`: comprueba cada hallazgo en el código. Si es cierto, corrígelo, sube el commit y vuelve al punto 1. Si es falso, no cambies el código: vuelve al punto 1 con tu evidencia en la nota; que decida el revisor.
 4. CI en rojo: corrige y sube de nuevo. El commit nuevo también necesita su revisión.
 
 Si `sq review add` dice que se acabaron las rondas, no insistas: pregunta (paso 5) con los dos puntos de vista.
@@ -86,6 +90,7 @@ La tarea está terminada cuando responde `"finished": true`, no antes. Si trae `
 
 ## Nunca
 
+- Hacer commit o push en `main`, `master` o la rama base de un repo. Siempre en la rama de la tarea, la que crea `sq repo prepare`.
 - Mergear, desplegar ni lanzar workflows de despliegue.
 - Leer, copiar ni usar los `.env` del checkout del humano (`path`) ni otras credenciales suyas: suelen apuntar a producción.
 - Tocar producción, crear o cambiar secretos, ni escribir en una base de datos compartida.
