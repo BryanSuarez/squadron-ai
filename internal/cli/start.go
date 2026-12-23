@@ -85,11 +85,13 @@ func cannotStart(c *config.Config, t linear.Target) string {
 	if !t.Mine {
 		return t.Identifier + " no está asignada a ti en Linear: sq solo toma tus tareas"
 	}
+	// Antes que nada: cada equipo ordena su tablero a su manera, y bloqueada
+	// puede quedar antes o después de terminada.
+	if strings.EqualFold(t.State.Name, c.Linear.BlockedState) {
+		return t.Identifier + " está bloqueada: vuelve a ponerla en curso cuando tenga respuesta"
+	}
 	done, err := t.Find(c.Linear.FinishedState)
 	if t.State.Type == "completed" || t.State.Type == "canceled" || t.State.Type == "duplicate" || (err == nil && t.Ahead(done)) {
-		if strings.EqualFold(t.State.Name, c.Linear.BlockedState) {
-			return t.Identifier + " está bloqueada: vuelve a ponerla en curso cuando tenga respuesta"
-		}
 		return fmt.Sprintf("%s ya está en %s", t.Identifier, t.State.Name)
 	}
 	return ""

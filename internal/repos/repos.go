@@ -205,6 +205,8 @@ type Worktree struct {
 	Branch   string   `json:"branch"`
 	Created  bool     `json:"created"` // false = ya existía: la tarea se retoma
 	Env      []string `json:"env,omitempty"`
+	// EnvSkipped son los que no se copiaron porque apuntan a producción.
+	EnvSkipped []string `json:"envSkipped,omitempty"`
 }
 
 var slugRe = regexp.MustCompile(`[^a-z0-9]+`)
@@ -226,15 +228,52 @@ func Branch(ref, title string) string {
 }
 
 // envFiles son los que se copian al worktree: git no los versiona y sin ellos
-// la app no levanta. Solo los de desarrollo: un agente que trabaja solo no
-// recibe credenciales de producción (.env.production y parecidos).
+// la app no levanta. Ni .env.production ni parecidos.
 var envFiles = []string{".env", ".env.local"}
+
+var prodRe = regexp.MustCompile(`(?i)(?:^|[^a-z])prod(?:uction)?(?:[^a-z]|$)`)
+
+// pointsToProduction dice si un .env nombra producción en alguna variable. Un
+// dev suele cambiar su .env para depurar contra producción y olvidarlo así; un
+// agente que trabaja solo no debe recibir nunca esas credenciales. Ante la
+// duda, no se copia: es preferible un agente sin .env que uno con ese.
+func pointsToProduction(data []byte) bool {
+	for line := range strings.SplitSeq(string(data), "\n") {
+		line = strings.TrimSpace(line)
+		if line != "" && !strings.HasPrefix(line, "#") && prodRe.MatchString(strings.ReplaceAll(line, "_", " ")) {
+			return true
+		}
+	}
+	return false
+}
+
+// belongs dice si el worktree dir salió de este clon.
+func belongs(ctx context.Context, dir, clone string) bool {
+	common := func(p string) string {
+		out, err := git(ctx, p, "rev-parse", "--path-format=absolute", "--git-common-dir")
+		if err != nil {
+			return ""
+		}
+		return out
+	}
+	c := common(dir)
+	return c != "" && c == common(clone)
+}
 
 // Prepare deja listo el worktree de la tarea en root/<ref>/<repo>, con su
 // rama desde la última versión de la base. Si ya existe, lo devuelve tal cual.
 func Prepare(ctx context.Context, r Repo, root, ref, title string) (Worktree, error) {
 	w := Worktree{Repo: r, Worktree: filepath.Join(root, ref, r.Name())}
-	if _, err := os.Stat(filepath.Join(w.Worktree, ".git")); err == nil {
+	exists := func() bool { _, err := os.Stat(filepath.Join(w.Worktree, ".git")); return err == nil }
+	if exists() && !belongs(ctx, w.Worktree, r.Path) {
+		// Otro dueño tiene un repo con el mismo nombre en esta tarea.
+		w.Worktree = filepath.Join(root, ref, strings.ReplaceAll(r.Repo, "/", "-"))
+	}
+	if exists() {
+		if !belongs(ctx, w.Worktree, r.Path) {
+			return Worktree{}, fmt.Errorf("%s es la copia de trabajo de otro repo: muévela o bórrala", w.Worktree)
+		}
+		var err error
 		w.Branch, err = git(ctx, w.Worktree, "branch", "--show-current")
 		return w, err
 	}
@@ -256,39 +295,45 @@ func Prepare(ctx context.Context, r Repo, root, ref, title string) (Worktree, er
 		return Worktree{}, err
 	}
 	for _, name := range envFiles {
-		copied, err := copyNew(filepath.Join(r.Path, name), filepath.Join(w.Worktree, name))
-		if err != nil {
+		copied, skipped, err := copyEnv(filepath.Join(r.Path, name), filepath.Join(w.Worktree, name))
+		switch {
+		case err != nil:
 			return Worktree{}, err
-		}
-		if copied {
+		case copied:
 			w.Env = append(w.Env, name)
+		case skipped:
+			w.EnvSkipped = append(w.EnvSkipped, name)
 		}
 	}
 	return w, nil
 }
 
-// copyNew copia un archivo privado si existe y el destino todavía no.
-func copyNew(from, to string) (bool, error) {
+// copyEnv copia un .env de desarrollo si el destino todavía no existe. skipped
+// indica que no se copió porque apunta a producción.
+func copyEnv(from, to string) (copied, skipped bool, err error) {
 	info, err := os.Stat(from)
 	if errors.Is(err, fs.ErrNotExist) || (err == nil && !info.Mode().IsRegular()) {
-		return false, nil
+		return false, false, nil
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	data, err := os.ReadFile(from)
 	if err != nil {
-		return false, err
+		return false, false, err
+	}
+	if pointsToProduction(data) {
+		return false, true, nil
 	}
 	f, err := os.OpenFile(to, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if errors.Is(err, fs.ErrExist) {
-		return false, nil // el repo lo versiona
+		return false, false, nil // el repo lo versiona
 	}
 	if err != nil {
-		return false, err
+		return false, false, err
 	}
 	_, err = f.Write(data)
-	return err == nil, errors.Join(err, f.Close())
+	return err == nil, false, errors.Join(err, f.Close())
 }
 
 // Unsaved dice qué se perdería al borrar el worktree dir, o "" si nada: los

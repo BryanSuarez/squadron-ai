@@ -193,3 +193,50 @@ func TestUnsavedKeepsTheWork(t *testing.T) {
 		t.Fatalf("una carpeta cualquiera no se borra: %q, %v", why, err)
 	}
 }
+
+// Un .env que nombra producción no llega al agente, aunque se llame .env.
+func TestPrepareLeavesProductionEnvBehind(t *testing.T) {
+	for _, c := range []struct {
+		env  string
+		copy bool
+	}{
+		{"DB_HOST=localhost\n# antes: db.prod.example.com\n", true},
+		{"PRODUCT_NAME=x\nREPRODUCE=1\n", true},
+		{"DB_HOST=db.prod.example.com\n", false},
+		{"NODE_ENV=production\n", false},
+		{"COLA=arn:aws:sqs:us-east-1:1:mi-cola-prod\n", false},
+		{"PROD_DB_HOST=10.0.0.1\n", false},
+	} {
+		dir, root := t.TempDir(), t.TempDir()
+		app := clone(t, dir)
+		write(t, filepath.Join(app, ".env"), c.env)
+		w, err := Prepare(context.Background(), Repo{Repo: "acme/app", Path: app, Base: "main"}, root, "AI-9", "X")
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = os.Stat(filepath.Join(w.Worktree, ".env"))
+		if copied := err == nil; copied != c.copy || (len(w.Env) == 1) != c.copy || (len(w.EnvSkipped) == 1) == c.copy {
+			t.Errorf("%q: copiado = %v, w = %+v", c.env, copied, w)
+		}
+	}
+}
+
+// Dos dueños pueden tener un repo con el mismo nombre: cada uno su copia.
+func TestPrepareDoesNotMixReposWithTheSameName(t *testing.T) {
+	root := t.TempDir()
+	first := Repo{Repo: "acme/app", Path: clone(t, t.TempDir()), Base: "main"}
+	second := Repo{Repo: "otro/app", Path: clone(t, t.TempDir()), Base: "main"}
+	a, err := Prepare(context.Background(), first, root, "AI-9", "X")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, created := range []bool{true, false} { // la segunda vez la retoma
+		b, err := Prepare(context.Background(), second, root, "AI-9", "X")
+		if err != nil || b.Created != created || b.Worktree == a.Worktree || !belongs(context.Background(), b.Worktree, second.Path) {
+			t.Fatalf("b = %+v, err = %v", b, err)
+		}
+	}
+	if again, err := Prepare(context.Background(), first, root, "AI-9", "X"); err != nil || again.Created || again.Worktree != a.Worktree {
+		t.Fatalf("again = %+v, err = %v", again, err)
+	}
+}

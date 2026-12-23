@@ -6,6 +6,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/BryanSuarez/squadron-ai/internal/config"
 	"github.com/BryanSuarez/squadron-ai/internal/linear"
 )
 
@@ -131,5 +132,18 @@ func TestGuessType(t *testing.T) {
 	}
 	if got := guessType(linear.Issue{Title: "Falla al entrar", Labels: []string{"Bug"}}); got != "bug" {
 		t.Errorf("la etiqueta de Linear también cuenta: %q", got)
+	}
+}
+
+// Una tarea bloqueada no se retoma esté donde esté su columna en el tablero.
+func TestBlockedTasksWaitWhereverTheColumnIs(t *testing.T) {
+	c := &config.Config{Linear: config.Linear{FinishedState: "Finished", BlockedState: "Blocked"}}
+	for _, position := range []float64{1, 9} {
+		blocked := linear.State{ID: "b", Name: "Blocked", Type: "started", Position: position}
+		target := linear.Target{Identifier: "AI-9", Mine: true, State: blocked,
+			States: []linear.State{blocked, {ID: "f", Name: "Finished", Type: "started", Position: 5}}}
+		if why := cannotStart(c, target); !strings.Contains(why, "bloqueada") {
+			t.Errorf("columna en %v: %q", position, why)
+		}
 	}
 }

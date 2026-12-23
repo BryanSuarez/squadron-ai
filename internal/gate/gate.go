@@ -71,7 +71,9 @@ var Levels = map[int]string{
 // (AI-947: 35 minutos para un análisis de 6).
 func Required(kind task.Kind, level int) []Gate {
 	if kind == task.KindPRReview {
-		if level >= 2 {
+		// El nivel 2 deja mergear lo que la política no escala. El continuo no
+		// lo hereda: en él, mergear siempre lo decide una persona.
+		if level == 2 {
 			return nil
 		}
 		return []Gate{Merge}

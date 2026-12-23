@@ -153,3 +153,26 @@ func TestForTypeDropsGatesThatDoNotApply(t *testing.T) {
 		t.Fatalf("code: %v", got)
 	}
 }
+
+// Cada nivel exige lo de siempre; el continuo no espera a nadie para
+// construir, pero desplegar y mergear los sigue decidiendo una persona.
+func TestRequiredPerLevel(t *testing.T) {
+	for _, c := range []struct {
+		kind  task.Kind
+		level int
+		want  []Gate
+	}{
+		{task.KindIssue, 0, []Gate{Understanding, Plan, Delivery, Deploy}},
+		{task.KindIssue, 1, []Gate{Understanding, Plan, Deploy}},
+		{task.KindIssue, 2, []Gate{Understanding}},
+		{task.KindIssue, Continuous, []Gate{Deploy}},
+		{task.KindPRReview, 0, []Gate{Merge}},
+		{task.KindPRReview, 1, []Gate{Merge}},
+		{task.KindPRReview, 2, nil},
+		{task.KindPRReview, Continuous, []Gate{Merge}},
+	} {
+		if got := Required(c.kind, c.level); !slices.Equal(got, c.want) {
+			t.Errorf("%s nivel %d: %v, se esperaba %v", c.kind, c.level, got, c.want)
+		}
+	}
+}

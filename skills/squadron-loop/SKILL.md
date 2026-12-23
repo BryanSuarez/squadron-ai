@@ -34,7 +34,7 @@ Cuando creas tener la respuesta, dedica una pasada corta a **intentar tirarla ab
 
 **Código:**
 
-1. `sq repo prepare -task N -repo <repo1>,<repo2>`: crea una copia de trabajo y una rama por repo. Trabaja solo en `worktree`; nunca en `path`.
+1. `sq repo prepare -task N -repo <repo1>,<repo2>`: crea una copia de trabajo y una rama por repo. Trabaja solo en `worktree`; nunca en `path`. Si trae `envSkipped`, ese `.env` apunta a producción y no se copió a propósito: trabaja con las pruebas que no lo necesitan y deja al CI o a la preview lo demás.
 2. Lee la guía del repo (`guide`) y sigue sus convenciones. Instala con `setup` mientras lees.
 3. Bucle: cambio mínimo → `checks` de lo que tocaste → corregir → repetir, hasta que todo pase. En un `bug`, primero una prueba que falle.
 4. Haz commit y push de tu rama, y abre el PR hacia `base` con la plantilla de la skill `preparar-pr` (título con el ID de la tarea). Varios repos: un PR en cada uno, enlazados entre sí y con el orden de merge en la descripción.
@@ -64,6 +64,7 @@ La tarea está terminada cuando responde `"finished": true`, no antes. Si trae `
 ## Nunca
 
 - Mergear, desplegar ni lanzar workflows de despliegue.
+- Leer, copiar ni usar los `.env` del checkout del humano (`path`) ni otras credenciales suyas: suelen apuntar a producción.
 - Tocar producción, crear o cambiar secretos, ni escribir en una base de datos compartida.
 - Trabajar en el checkout del humano o en la rama de otra persona.
 - Desactivar pruebas, lint o hooks para que algo pase.
