@@ -185,7 +185,7 @@ func TestDelegationFollowsTheGates(t *testing.T) {
 		t.Fatal(err)
 	}
 	d := got.Delegate
-	if d.Title != "sq · developer · AI-77" || d.Role != "implementation" || d.Isolation != "worktree" || d.Target.ProviderInstanceID != "codex" {
+	if d.Title != "sq · developer · AI-77" || d.Role != "implementation" || d.Isolation != "worktree" || d.Target.ProviderInstanceID != "claudeAgent" {
 		t.Fatalf("payload = %+v", d)
 	}
 	if !strings.Contains(d.Task, "# Rol: developer · SquadronAI") || !strings.Contains(d.Task, got.BriefPath) || len(d.Task) > 600 {
@@ -208,8 +208,8 @@ func TestDelegationFollowsTheGates(t *testing.T) {
 	}
 
 	// El revisor evita solo la familia que escribió el código (developer cayó
-	// en codex), sin que el tech lead se lo diga. Lo que pida de más se suma:
-	// evitar también claudeAgent no deja a nadie.
+	// en Claude), sin que el tech lead se lo diga. Lo que pida de más se suma:
+	// evitar también codex no deja a nadie.
 	reviewer := []string{"delegate", "-role", "reviewer", "-task", "1", "-catalog", catalog, "-brief-dir", briefs}
 	r = mustOK(sq("", reviewer...))
 	var rev struct {
@@ -221,29 +221,29 @@ func TestDelegationFollowsTheGates(t *testing.T) {
 	if err := json.Unmarshal([]byte(r.stdout), &rev); err != nil {
 		t.Fatal(err)
 	}
-	if rev.Delegate.Target.ProviderInstanceID != "claudeAgent" || strings.Join(rev.Avoided, ",") != "codex" {
+	if rev.Delegate.Target.ProviderInstanceID != "codex" || strings.Join(rev.Avoided, ",") != "claudeAgent" {
 		t.Fatalf("revisor = %+v", rev)
 	}
-	mustFail(sq("", append(reviewer, "-avoid", "claudeAgent")...), "ningún candidato")
+	mustFail(sq("", append(reviewer, "-avoid", "codex")...), "ningún candidato")
 
 	// Si cada familia escribió una parte, ninguna puede revisar todo junto:
 	// sq lo dice y se revisa por partes, cada una con la otra familia.
-	// (El catálogo de prueba no tiene Sonnet: la parte en claude se registra
-	// directo, como la habría registrado sq delegate.)
+	// La parte en Codex se registra directo, como la habría registrado sq
+	// delegate.
 	st, err := store.Open(context.Background(), db)
 	if err != nil {
 		t.Fatal(err)
 	}
 	dev, err := st.AddDelegation(context.Background(), store.Delegation{TaskID: 1, Role: "developer",
-		Provider: "claudeAgent", Family: "claudeAgent", Model: "claude-sonnet-5-5"})
+		Provider: "codex", Family: "codex", Model: "gpt-6.2-sol"})
 	st.Close()
 	if err != nil {
 		t.Fatal(err)
 	}
 	mustFail(sq("", reviewer...), "-reviews")
 	r = mustOK(sq("", append(reviewer, "-reviews", fmt.Sprint(dev.ID))...))
-	if !strings.Contains(r.stdout, `"providerInstanceId": "codex"`) {
-		t.Fatalf("la parte de claude la revisa codex: %s", r.stdout)
+	if !strings.Contains(r.stdout, `"providerInstanceId": "claudeAgent"`) {
+		t.Fatalf("la parte de Codex la revisa Claude: %s", r.stdout)
 	}
 	mustFail(sq("", append(reviewer, "-reviews", "9999")...), "no es de developer")
 

@@ -18,9 +18,11 @@ profiles:
   review:
     - codex/gpt-6.2-sol@high
     - claudeAgent/claude-opus-5-5@high
+  # El código se genera exclusivamente con Claude Opus 5.5. Si no está
+  # disponible en el proveedor configurado, sq bloquea el encargo en lugar de
+  # degradarlo silenciosamente a Sonnet u otro modelo.
   code:
-    - codex/gpt-6.2-sol@medium
-    - claudeAgent/claude-sonnet-5-5@high
+    - claudeAgent/claude-opus-5-5@high
   standard:
     - claudeAgent/claude-sonnet-5-5@medium
     - codex/gpt-6.1-terra@medium
@@ -115,7 +117,7 @@ roles:
     kind: research
   browser-qa:
     description: Prueba el flujo en la app y deja capturas como evidencia.
-    profile: standard
+    profile: code
     kind: test
   performance:
     description: Revisa latencia, consultas lentas y gasto en modelos.
