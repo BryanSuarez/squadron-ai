@@ -200,6 +200,9 @@ func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, 
 	if codexDir == "" {
 		codexDir = filepath.Join(home, ".codex", "sessions")
 	}
+	// Antes de leer: un registro que aparezca en medio queda para el próximo
+	// escaneo en vez de borrarse sin reemplazo.
+	read := append(usage.Logs(claudeDir, from), usage.Logs(codexDir, from)...)
 	cl, skippedClaude, err := usage.ScanClaude(claudeDir, from)
 	if err != nil {
 		return 0, 0, nil, err
@@ -218,10 +221,15 @@ func scanUsage(ctx context.Context, s *store.Store, claudeDir, codexDir string, 
 		return err != nil || t.CreatedAt.UnixMilli() != r.TaskStamp
 	}
 	cl, cx = slices.DeleteFunc(cl, foreign), slices.DeleteFunc(cx, foreign)
-	if err := s.SaveUsage(ctx, append(cl, cx...)); err != nil {
+	skipped = append(skippedClaude, skippedCodex...)
+	// De un registro que no se pudo leer se conserva lo que ya se sabía.
+	read = slices.DeleteFunc(read, func(p string) bool {
+		return slices.ContainsFunc(skipped, func(s string) bool { return strings.HasPrefix(s, p+": ") })
+	})
+	if err := s.ReplaceUsage(ctx, read, append(cl, cx...)); err != nil {
 		return 0, 0, nil, err
 	}
-	return len(cl), len(cx), append(skippedClaude, skippedCodex...), nil
+	return len(cl), len(cx), skipped, nil
 }
 
 // checkBudget frena una delegación cuando la tarea ya pasó su presupuesto.

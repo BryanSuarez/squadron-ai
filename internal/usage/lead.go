@@ -14,15 +14,33 @@ import (
 
 // El hilo del tech lead (el agente que orquesta: lee la tarea, delega,
 // integra) no empieza con un encargo de sq, así que no se reconoce por su
-// primer mensaje. Se reconoce por la marca que sq imprime cada vez que ese
-// hilo le pregunta por una tarea: "sq-task:<ref>@<creada>". El número es el
-// instante en que la base de este dev creó la tarea, así que una marca de
-// otra base (una prueba, otro compañero) no se confunde con una tarea real.
+// primer mensaje. Se reconoce por la marca que sq imprime cuando ese hilo
+// trabaja en una tarea: "sq-task:<ref>@<creada>". El número es el instante en
+// que la base de este dev creó la tarea, así que una marca de otra base (una
+// prueba, otro compañero) no se confunde con una tarea real.
+//
+// Ver la marca no basta: una conversación que solo consulta la tarea
+// (sq task show, o leer el hilo de la squad) también la tiene en su registro,
+// y cobrarle a la tarea esa conversación entera la dejaría sin presupuesto.
+// Cuenta solo la marca que devuelve un comando con el que se dirige la tarea.
 const LeadRole = "tech-lead"
+
+// LeadSource separa, en Record.Source, el registro de la tarea a la que se le
+// cobra: un mismo hilo puede dirigir varias.
+const LeadSource = "#lead:"
 
 const markPrefix = "sq-task:"
 
 var markRe = regexp.MustCompile(`sq-task:([^\s"\\@]+)@(\d{13})`)
+
+// leadsRe reconoce los comandos con los que un hilo dirige una tarea, a
+// diferencia de los que solo la consultan (task show, task list, pr show…).
+var leadsRe = regexp.MustCompile(`\bsq\s+(?:task\s+(?:add|move|classify)|delegate|pr\s+(?:verdict|post|merge|parts)|linear\s+finish)\b`)
+
+// leadWarmup es cuánto antes de la primera marca se le cobra a la tarea: leer
+// la skill y la tarea es parte del trabajo; lo que el hilo conversó antes de
+// ponerse con ella, no.
+const leadWarmup = 15 * time.Minute
 
 // Mark es la marca de una tarea en las salidas de sq.
 func Mark(ref string, created time.Time) string {
@@ -93,9 +111,8 @@ func mentions(path string) (bool, error) {
 }
 
 // spans reparte el consumo de un hilo entre las tareas que atendió: cada
-// respuesta se le cobra a la última tarea por la que el hilo le preguntó a
-// sq. Lo anterior a la primera marca (leer la skill, leer la tarea) es de la
-// primera.
+// respuesta se le cobra a la última tarea que el hilo dirigió con sq. Lo justo
+// anterior a la primera marca (leer la skill, leer la tarea) es de la primera.
 type spans struct {
 	path, provider string
 	current        *mark
@@ -110,9 +127,12 @@ type spend struct {
 	at                 time.Time
 }
 
-func (s *spans) mark(m mark) {
+func (s *spans) mark(m mark, at time.Time) {
 	s.current = &m
 	for _, p := range s.pending {
+		if !at.IsZero() && !p.at.IsZero() && at.Sub(p.at) > leadWarmup {
+			continue
+		}
 		s.add(p)
 	}
 	s.pending = nil
@@ -130,7 +150,7 @@ func (s *spans) add(u spend) {
 			s.recs = map[string]*Record{}
 		}
 		rec = &Record{
-			Source: s.path + "#lead:" + key, Provider: s.provider, Model: u.model,
+			Source: s.path + LeadSource + key, Provider: s.provider, Model: u.model,
 			Role: LeadRole, Ref: s.current.ref, TaskStamp: s.current.stamp, StartedAt: u.at,
 		}
 		s.recs[key] = rec
@@ -171,16 +191,32 @@ func leadClaude(path string) ([]Record, error) {
 	type change struct {
 		line int
 		mark mark
+		at   time.Time
 	}
 	perMessage := map[string]*call{} // el uso se repite por bloque: vale el último, en la línea del primero
 	var changes []change
+	leads := map[string]bool{} // llamadas a herramientas que dirigen una tarea
 	n := 0
 	err := rawLines(path, func(raw []byte, d map[string]any) bool {
 		n++
-		if m, ok := marksIn(raw); ok {
-			changes = append(changes, change{n, m})
-		}
 		msg := obj(d["message"])
+		blocks, _ := msg["content"].([]any)
+		answers := false // la línea trae la salida de una de esas llamadas
+		for _, b := range blocks {
+			switch block := obj(b); str(block["type"]) {
+			case "tool_use":
+				if leadsRe.MatchString(str(obj(block["input"])["command"])) {
+					leads[str(block["id"])] = true
+				}
+			case "tool_result":
+				answers = answers || leads[str(block["tool_use_id"])]
+			}
+		}
+		if answers {
+			if m, ok := marksIn(raw); ok {
+				changes = append(changes, change{n, m, ts(d["timestamp"])})
+			}
+		}
 		if u := obj(msg["usage"]); u != nil && str(msg["id"]) != "" {
 			id := str(msg["id"])
 			if c := perMessage[id]; c != nil {
@@ -203,7 +239,7 @@ func leadClaude(path string) ([]Record, error) {
 	next := 0
 	for _, c := range calls {
 		for next < len(changes) && changes[next].line <= c.line {
-			s.mark(changes[next].mark)
+			s.mark(changes[next].mark, changes[next].at)
 			next++
 		}
 		s.add(spend{
@@ -215,7 +251,7 @@ func leadClaude(path string) ([]Record, error) {
 		})
 	}
 	if s.current == nil { // todas las marcas llegaron después de la última respuesta
-		s.mark(changes[0].mark)
+		s.mark(changes[0].mark, changes[0].at)
 	}
 	return s.records(), nil
 }
@@ -228,7 +264,8 @@ func leadCodex(path string) ([]Record, error) {
 	}
 	s := spans{path: path, provider: "codex"}
 	model := ""
-	var first *mark
+	leads := map[string]bool{} // llamadas a herramientas que dirigen una tarea
+	marked := false
 	var prevIn, prevCached, prevOut int64
 	err := rawLines(path, func(raw []byte, d map[string]any) bool {
 		pl := obj(d["payload"])
@@ -238,11 +275,17 @@ func leadCodex(path string) ([]Record, error) {
 		case str(pl["type"]) == "thread_settings_applied" && model == "":
 			model = str(obj(pl["thread_settings"])["model"])
 		}
-		if m, ok := marksIn(raw); ok {
-			if first == nil {
-				first = &m
+		switch str(pl["type"]) {
+		case "function_call", "custom_tool_call", "local_shell_call":
+			// Según la versión, el comando va en arguments, input o action.
+			if leadsRe.Match(raw) {
+				leads[str(pl["call_id"])] = true
 			}
-			s.mark(m)
+		case "function_call_output", "custom_tool_call_output", "local_shell_call_output":
+			if m, ok := marksIn(raw); ok && leads[str(pl["call_id"])] {
+				marked = true
+				s.mark(m, ts(d["timestamp"]))
+			}
 		}
 		if str(pl["type"]) == "token_count" && obj(pl["info"]) != nil {
 			total := obj(obj(pl["info"])["total_token_usage"])
@@ -260,7 +303,7 @@ func leadCodex(path string) ([]Record, error) {
 		}
 		return true
 	})
-	if err != nil || first == nil {
+	if err != nil || !marked {
 		return nil, err
 	}
 	return s.records(), nil

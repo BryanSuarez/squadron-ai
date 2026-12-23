@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/BryanSuarez/squadron-ai/internal/task"
+	"github.com/BryanSuarez/squadron-ai/internal/usage"
 )
 
 func open(t *testing.T) (*Store, string) {
@@ -276,5 +277,42 @@ func TestOpenBacksUpBeforeMigrating(t *testing.T) {
 	}
 	if _, err := s.TaskByRef(ctx, "AI-1"); err != nil {
 		t.Fatalf("la base migrada perdió la tarea: %v", err)
+	}
+}
+
+// Un hilo al que un escaneo anterior le cobró la tarea por error deja de
+// contar cuando el registro se vuelve a leer; lo de otros registros queda.
+func TestReplaceUsageDropsWhatNoLongerCounts(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	lead := func(path string, in int64) usage.Record {
+		return usage.Record{Source: path + usage.LeadSource + "AI-1#m", Provider: "claudeAgent", Model: "m",
+			Role: usage.LeadRole, Ref: "AI-1", InputTokens: in, StartedAt: time.UnixMilli(1), FinishedAt: time.UnixMilli(2)}
+	}
+	if err := s.SaveUsage(ctx, []usage.Record{lead("/mira.jsonl", 2000000), lead("/dirige.jsonl", 10), lead("/viejo.jsonl", 5)}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ReplaceUsage(ctx, []string{"/mira.jsonl", "/dirige.jsonl"}, []usage.Record{lead("/dirige.jsonl", 30)}); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.Usage(ctx, "AI-1")
+	if err != nil || len(rows) != 1 || rows[0].InputTokens != 35 || rows[0].Runs != 2 {
+		t.Fatalf("rows = %+v, err = %v", rows, err)
+	}
+}
+
+// Un consumo guardado sin tarea la toma cuando un escaneo posterior la conoce.
+func TestSaveUsageLearnsTheTask(t *testing.T) {
+	s, _ := open(t)
+	ctx := context.Background()
+	rec := usage.Record{Source: "/a.jsonl", Provider: "claudeAgent", Model: "m", Role: "data-analyst", InputTokens: 7}
+	for _, ref := range []string{"", "AI-1"} {
+		rec.Ref = ref
+		if err := s.SaveUsage(ctx, []usage.Record{rec}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows, err := s.Usage(ctx, "AI-1"); err != nil || len(rows) != 1 || rows[0].InputTokens != 7 {
+		t.Fatalf("rows = %+v, err = %v", rows, err)
 	}
 }

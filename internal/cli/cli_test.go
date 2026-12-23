@@ -724,7 +724,8 @@ func TestBudgetCountsTheLeadThread(t *testing.T) {
 	thread := func(name, mark string) {
 		t.Helper()
 		log := `{"type":"user","timestamp":"2026-12-04T03:00:00.000Z","message":{"role":"user","content":"trabaja AI-900 con la squad"}}` + "\n" +
-			`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","content":"{\"thread\": \"` + mark + `\"}"}]}}` + "\n" +
+			`{"type":"assistant","message":{"role":"assistant","content":[{"type":"tool_use","id":"c1","name":"Bash","input":{"command":"sq delegate -role linear-ops -task 1 -catalog c.json"}}]}}` + "\n" +
+			`{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"c1","content":"{\"thread\": \"` + mark + `\"}"}]}}` + "\n" +
 			`{"type":"assistant","timestamp":"2026-12-04T03:01:00.000Z","message":{"id":"msg_lead","model":"claude-opus-5-5","usage":{"input_tokens":900,"cache_read_input_tokens":50000,"output_tokens":300}}}` + "\n"
 		if err := os.WriteFile(filepath.Join(logs, name), []byte(log), 0o600); err != nil {
 			t.Fatal(err)
