@@ -37,13 +37,19 @@ func newLinearBoard(t *testing.T) *linearBoard {
 		states := map[string]string{
 			"In Progress": `{"id":"s2","name":"In Progress","type":"started","position":2}`,
 			"Finished":    `{"id":"s3","name":"Finished","type":"started","position":3}`,
-			"Blocked":     `{"id":"s5","name":"Blocked","type":"started","position":3.5}`,
 			"Testing":     `{"id":"s4","name":"Testing","type":"started","position":4}`,
 		}
 		switch {
 		case strings.Contains(body.Query, "commentCreate"):
 			b.comments[in.ID] = in.Body
 			w.Write([]byte(`{"data":{"commentCreate":{"success":true,"comment":{"url":"https://linear.app/c"}}}}`))
+		case strings.Contains(body.Query, "commentUpdate"):
+			if _, ok := b.comments[body.Variables.ID]; !ok {
+				w.Write([]byte(`{"errors":[{"message":"Entity not found: Comment"}]}`))
+				return
+			}
+			b.comments[body.Variables.ID] = in.Body
+			w.Write([]byte(`{"data":{"commentUpdate":{"success":true}}}`))
 		case strings.Contains(body.Query, "comment("):
 			if _, ok := b.comments[body.Variables.ID]; !ok {
 				w.Write([]byte(`{"errors":[{"message":"Entity not found: Comment"}]}`))
@@ -55,7 +61,7 @@ func newLinearBoard(t *testing.T) *linearBoard {
 				w.Write([]byte(`{"errors":[{"message":"Linear está caído"}]}`))
 				return
 			}
-			b.state = map[string]string{"s3": "Finished", "s5": "Blocked"}[in.StateID]
+			b.state = map[string]string{"s3": "Finished"}[in.StateID]
 			w.Write([]byte(`{"data":{"issueUpdate":{"success":true}}}`))
 		case strings.Contains(body.Query, "comments(first"):
 			title, _ := json.Marshal(b.title)
@@ -66,7 +72,7 @@ func newLinearBoard(t *testing.T) *linearBoard {
 				mine = "true"
 			}
 			w.Write([]byte(`{"data":{"issue":{"id":"i1","identifier":"AI-9","url":"https://linear.app/AI-9","assignee":{"isMe":` + mine + `},
-"state":` + states[b.state] + `,"team":{"states":{"nodes":[` + states["In Progress"] + `,` + states["Finished"] + `,` + states["Blocked"] + `,` + states["Testing"] + `]}}}}}`))
+"state":` + states[b.state] + `,"team":{"states":{"nodes":[` + states["In Progress"] + `,` + states["Finished"] + `,` + states["Testing"] + `]}}}}}`))
 		}
 	}))
 	t.Cleanup(srv.Close)
@@ -75,6 +81,25 @@ func newLinearBoard(t *testing.T) *linearBoard {
 	t.Cleanup(func() { linearEndpoint = old })
 	t.Setenv("LINEAR_API_KEY", "lin_api_prueba")
 	return b
+}
+
+// live es el comentario de avance; posts, los demás.
+func (b *linearBoard) live() string {
+	for _, body := range b.comments {
+		if strings.Contains(body, "**Avance (SquadronAI)**") {
+			return body
+		}
+	}
+	return ""
+}
+
+func (b *linearBoard) posts() (out []string) {
+	for _, body := range b.comments {
+		if !strings.Contains(body, "**Avance (SquadronAI)**") {
+			out = append(out, body)
+		}
+	}
+	return out
 }
 
 // finishEnv deja una tarea del tipo dado con la entrega aprobada.

@@ -2,12 +2,10 @@ package cli
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
-	"unicode/utf8"
 
 	"github.com/BryanSuarez/squadron-ai/internal/config"
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
@@ -64,31 +62,49 @@ func (a app) start(ctx context.Context, args []string) error {
 			return err
 		}
 	}
-	// Una tarea que QA devolvió, o que se bloqueó y ya tiene respuesta,
-	// vuelve a empezar con su historia.
+	// Una tarea que QA devolvió vuelve a empezar con su historia.
 	if t, err = moveVia(ctx, s, t, "la squad toma la tarea", task.Queued, task.Analyzing); err != nil {
 		return err
 	}
+	criteria, err := s.Criteria(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	previous, err := s.CrossReviews(ctx, t.ID)
+	if err != nil {
+		return err
+	}
+	lessons, err := s.Lessons(ctx, "", false)
+	if err != nil {
+		return err
+	}
+	learned := []string{}
+	for _, l := range lessons {
+		learned = append(learned, l.Text)
+	}
+	warning, err := track(ctx, c, s, t, codeSteps[0].id, "")
+	if err != nil {
+		return err
+	}
 	gates := gate.ForType(c, t.Kind, t.Type)
-	return a.print(map[string]any{
+	out := map[string]any{
 		"start": true, "resumed": !created, "task": t, "issue": issue,
 		"writesCode": gate.TypeWritesCode(c, t.Type),
 		// Vacío o solo deploy: la squad trabaja hasta terminar sin preguntar.
 		"gates": append([]gate.Gate{}, gates...), "autonomy": gate.Levels[c.TaskTypes[t.Type].Autonomy],
 		"repos":     discover(ctx, c),
 		"reviewers": reviewers(c),
-	})
+		// Lo que el humano corrigió antes, y lo que ya se revisó de esta tarea.
+		"lessons": learned, "reviews": previous, "criteria": criteria,
+	}
+	warn(out, warning)
+	return a.print(out)
 }
 
 // cannotStart dice por qué la squad no debe tomar la tarea, o "".
 func cannotStart(c *config.Config, t linear.Target) string {
 	if !t.Mine {
 		return t.Identifier + " no está asignada a ti en Linear: sq solo toma tus tareas"
-	}
-	// Antes que nada: cada equipo ordena su tablero a su manera, y bloqueada
-	// puede quedar antes o después de terminada.
-	if strings.EqualFold(t.State.Name, c.Linear.BlockedState) {
-		return t.Identifier + " está bloqueada: vuelve a ponerla en curso cuando tenga respuesta"
 	}
 	done, err := t.Find(c.Linear.FinishedState)
 	if t.State.Type == "completed" || t.State.Type == "canceled" || t.State.Type == "duplicate" || (err == nil && t.Ahead(done)) {
@@ -212,81 +228,13 @@ func (a app) repoPrepare(ctx context.Context, args []string) error {
 	if t, err = moveVia(ctx, s, t, "trabaja en "+*names, task.Planning, task.Implementing); err != nil {
 		return err
 	}
-	return a.print(map[string]any{"worktrees": trees, "thread": t.Thread})
-}
-
-// maxQuestion mantiene la pregunta respondible desde el teléfono.
-const maxQuestion = 1200
-
-// linearAsk deja una pregunta en la tarea y la marca bloqueada. La respuesta
-// llega por el mismo camino que el trabajo: alguien contesta en Linear, la
-// vuelve a poner en curso y la squad la retoma. Mientras tanto no hay ningún
-// agente esperando.
-func (a app) linearAsk(ctx context.Context, args []string) error {
-	fs := flags("linear ask")
-	cfgPath := fs.String("config", "", "ruta de squadron.yaml")
-	dbPath := fs.String("db", "", "ruta de la base")
-	id := fs.Int64("task", 0, "id de la tarea")
-	file := fs.String("file", "-", "pregunta en Markdown; - = stdin")
-	if err := parse(fs, args); err != nil {
-		return err
-	}
-	if err := required(fs, "task"); err != nil {
-		return err
-	}
-	c, err := loadConfig(*cfgPath)
+	warning, err := track(ctx, c, s, t, "build", "en "+strings.ReplaceAll(*names, ",", ", "))
 	if err != nil {
 		return err
 	}
-	if c.Linear.BlockedState == "" {
-		return errors.New("define linear.blocked_state: el estado de Linear para una tarea que espera respuesta")
-	}
-	text, err := readInput(a.stdin, *file)
-	if err != nil {
-		return err
-	}
-	question := strings.TrimSpace(string(text))
-	if n := utf8.RuneCountInString(question); n == 0 || n > maxQuestion {
-		return fmt.Errorf("la pregunta tiene %d caracteres: escribe entre 1 y %d", n, maxQuestion)
-	}
-	s, err := openStore(ctx, *dbPath)
-	if err != nil {
-		return err
-	}
-	defer s.Close()
-	t, target, err := a.ownIssue(ctx, c, s, *id)
-	if err != nil {
-		return err
-	}
-	blocked, err := target.Find(c.Linear.BlockedState)
-	if err != nil {
-		return err
-	}
-	body := fmt.Sprintf("❓ **La squad necesita una respuesta para seguir (SquadronAI)**\n\n%s\n\nResponde en un comentario y vuelve a poner la tarea en curso: se retoma sola.\n", question)
-	if c.Linear.AsksToComment() {
-		why := []string{"el comentario sale con tu cuenta de Linear y lo lee todo el equipo (linear.comments: ask)"}
-		if ok, err := a.awaitPublish(ctx, s, *dbPath, t, body, why, "sq linear ask con la misma pregunta"); !ok {
-			return err
-		}
-	}
-	cl, err := linearClient(c)
-	if err != nil {
-		return err
-	}
-	url, created, err := cl.Comment(ctx, target.ID, body)
-	if err != nil {
-		return fmt.Errorf("preguntar en %s: %w", t.Ref, err)
-	}
-	if target.State.ID != blocked.ID {
-		if err := cl.Move(ctx, target.ID, blocked); err != nil {
-			return fmt.Errorf("la pregunta quedó en %s, pero no se pudo mover a %s (repite el comando): %w", t.Ref, blocked.Name, err)
-		}
-	}
-	if _, err := moveVia(ctx, s, t, "espera respuesta en Linear", task.AwaitingHuman); err != nil {
-		return err
-	}
-	return a.print(map[string]any{"asked": true, "commented": created, "commentUrl": url, "state": blocked.Name,
-		"next": "termina aquí: la tarea se retoma sola cuando respondan y la vuelvan a poner en curso", "thread": t.Thread})
+	out := map[string]any{"worktrees": trees, "thread": t.Thread}
+	warn(out, warning)
+	return a.print(out)
 }
 
 // ownIssue trae una tarea de Linear de sq y comprueba que sea del dev.

@@ -112,6 +112,9 @@ sq update [-check]                             última versión publicada
 sq config init | show | validate
 sq roles list                                  el escuadrón y sus instrucciones
 sq start -ref AI-123                           toma una tarea de Linear: todo el contexto en una llamada
+sq progress                                    en qué paso va una tarea: un comentario vivo en Linear
+sq criteria set | show                         criterios de aceptación y cuáles comprobó el otro proveedor
+sq review add                                  revisión de otro proveedor sobre el trabajo propio
 sq repo list | prepare                         tus clones, y una copia de trabajo por tarea y repo
 sq models resolve -role R [-avoid P]
 sq delegate -role R -catalog F [-task N] [-context F|-]
@@ -130,7 +133,7 @@ sq skills install [-only NOMBRE]               skills para Claude y Codex
 sq templates export [-dir D]                   plantilla de PR, workflow y script del barrido
 sq pr sync | show | parts | verdict | post | merge | metrics | shadow
                                                revisión de los PRs del equipo
-sq linear issue | mine | sweep | ask | finish  Linear directo con tu API key: leer tareas, preguntar y cerrarlas
+sq linear issue | mine | sweep | finish        Linear directo con tu API key: leer tareas y cerrarlas con un resumen
 sq backup [-keep 14]                           copia consistente de la base
 sq clean [-older 720h]                         borra encargos y borradores viejos
 ```
@@ -271,8 +274,11 @@ revisión de PRs solo corre en la instalación del tech lead
 **Modo continuo (hecho):** mueves tu tarea a In Progress y un solo agente la
 resuelve en bucle —leer, construir, probar, corregir— hasta dejar los PRs en
 verde, el resumen comentado y la tarea en terminada (skill `squadron-loop`,
-nivel de autonomía 3). Si falta una respuesta, la pide en Linear y no deja a
-nadie esperando. Varias tareas avanzan a la vez, cada una en sus propias copias
+nivel de autonomía 3). Dos modelos de proveedores distintos analizan la tarea a
+la vez, y `sq` no la deja cerrar si el otro no aprobó el último commit. Un
+comentario en Linear dice siempre en qué paso va. Los criterios de
+aceptación mandan: si queda uno sin comprobar, no se cierra. Si falta una
+respuesta, pregunta en el hilo de T3 Code. Varias tareas avanzan a la vez, cada una en sus propias copias
 de trabajo. Mergear y desplegar lo decide una persona.
 
 Siguiente:

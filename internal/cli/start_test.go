@@ -6,7 +6,6 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/BryanSuarez/squadron-ai/internal/config"
 	"github.com/BryanSuarez/squadron-ai/internal/linear"
 )
 
@@ -35,7 +34,14 @@ func TestStartToFinishWithoutTheHuman(t *testing.T) {
 		len(out["gates"].([]any)) != 0 || len(out["reviewers"].([]any)) == 0 {
 		t.Fatalf("start = %v", out)
 	}
-	if out := e.ok("Qué se hizo: un informe.", "linear", "finish", "-task", "1"); out["finished"] != true || out["taskState"] != "done" || b.state != "Finished" {
+	// Nadie aprobó nada, pero otro proveedor tiene que haberlo revisado.
+	const summary = "Qué se hizo: un informe."
+	if r := e.sq(summary, "linear", "finish", "-task", "1"); r.code == 0 || !strings.Contains(r.stdout, "falta que otro proveedor revise el informe") {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+	e.ok("- Responde la pregunta\n- Trae evidencia", "criteria", "set", "-task", "1")
+	e.ok(verdict("approve"), "review", "add", "-task", "1", "-by", "codexHub/gpt-6.3-astra")
+	if out := e.ok(summary, "linear", "finish", "-task", "1"); out["finished"] != true || out["taskState"] != "done" || b.state != "Finished" {
 		t.Fatalf("finish = %v", out)
 	}
 	// El webhook puede repetirse: una tarea terminada no arranca otra vez.
@@ -45,6 +51,134 @@ func TestStartToFinishWithoutTheHuman(t *testing.T) {
 	// QA la devuelve a En curso: es la misma tarea y se retoma.
 	b.state = "In Progress"
 	if out := e.ok("", "start", "-ref", "AI-9"); out["start"] != true || out["resumed"] != true || out["task"].(map[string]any)["state"] != "analyzing" {
+		t.Fatalf("out = %v", out)
+	}
+	// Y lo que se aprobó antes de que la devolvieran ya no vale.
+	if r := e.sq(summary+" Corregido.", "linear", "finish", "-task", "1"); r.code == 0 || !strings.Contains(r.stdout, "falta que otro proveedor revise") {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+}
+
+// verdict es la respuesta de un revisor.
+func verdict(v string) string {
+	findings := "[]"
+	if v != "approve" {
+		findings = `[{"severity":"major","file":"src/a.ts","line":3,"message":"no valida el tope"}]`
+	}
+	return answer(v, findings, `{"n":1,"met":true,"evidence":"prueba A"},{"n":2,"met":true,"evidence":"prueba B"}`)
+}
+
+func answer(verdict, findings, criteria string) string {
+	return "Revisé.\n```json\n{\"status\":\"ok\",\"summary\":\"falta el tope\",\"verdict\":\"" + verdict + "\",\"findings\":" + findings +
+		",\"criteria\":[" + criteria + "]}\n```\n"
+}
+
+// Cumplir la tarea es cumplir sus criterios de aceptación, todos, y que lo
+// haya comprobado alguien más que quien los escribió.
+func TestFinishNeedsEveryAcceptanceCriterion(t *testing.T) {
+	e, b := loopEnv(t)
+	b.title = "[Spike] X"
+	e.ok("", "start", "-ref", "AI-9")
+	review := []string{"review", "add", "-task", "1", "-by", "codexHub/gpt-6.3-astra"}
+	const summary = "Qué se hizo: x"
+	if r := e.sq(verdict("approve"), review...); r.code == 0 || !strings.Contains(r.stderr, "sq criteria set") {
+		t.Fatalf("sin criterios no hay contra qué revisar; code %d: %s", r.code, r.stderr)
+	}
+	out := e.ok("## Criterios\n\n- [ ] Avisa con 7 días\n2. No sale en la demo\n* Tres idiomas\n", "criteria", "set", "-task", "1")
+	if out["total"] != float64(3) || out["met"] != float64(0) || out["criteria"].([]any)[0].(map[string]any)["text"] != "Avisa con 7 días" {
+		t.Fatalf("out = %v", out)
+	}
+	for _, c := range []struct{ name, criteria, want string }{
+		{"no responde por ninguno", ``, "falta criteria"},
+		{"sin evidencia", `{"n":1,"met":true,"evidence":" "}`, "falta evidence"},
+		{"uno que no existe", `{"n":9,"met":true,"evidence":"x"}`, "no tiene el criterio 9"},
+		{"aprueba con uno sin cumplir", `{"n":1,"met":false,"evidence":"no avisa"}`, "criterio 1 sin cumplir"},
+	} {
+		if r := e.sq(answer("approve", "[]", c.criteria), review...); r.code == 0 || !strings.Contains(r.stderr, c.want) {
+			t.Errorf("%s: code %d: %s", c.name, r.code, r.stderr)
+		}
+	}
+	// Aprobó, pero no dijo nada del tercero: no alcanza.
+	e.ok(answer("approve", "[]", `{"n":1,"met":true,"evidence":"a"},{"n":2,"met":true,"evidence":"b"}`), review...)
+	if r := e.sq(summary, "linear", "finish", "-task", "1"); r.code == 0 || !strings.Contains(r.stdout, "criterio 3 sin comprobar") || strings.Contains(r.stdout, "criterio 1") {
+		t.Fatalf("code %d: %s", r.code, r.stdout)
+	}
+	e.ok(answer("approve", "[]", `{"n":1,"met":true,"evidence":"a"},{"n":2,"met":true,"evidence":"b"},{"n":3,"met":true,"evidence":"c"}`), review...)
+	if out := e.ok("", "criteria", "show", "-task", "1"); out["met"] != float64(3) {
+		t.Fatalf("out = %v", out)
+	}
+	e.ok(summary, "linear", "finish", "-task", "1")
+	if posts := b.posts(); len(posts) != 1 || !strings.Contains(posts[0], "- ✅ No sale en la demo") {
+		t.Fatalf("QA ve cada criterio: %v", posts)
+	}
+}
+
+// La revisión vale para el commit que se leyó, y la hace otra casa.
+func TestFinishNeedsTheOtherProviderOnThisCommit(t *testing.T) {
+	e, b := loopEnv(t)
+	e.ok("", "start", "-ref", "AI-9")
+	e.ok("A\nB", "criteria", "set", "-task", "1")
+	const summary = "Qué se hizo: x\nCómo probarlo: y\nDónde probarlo: z"
+	finish := []string{"linear", "finish", "-task", "1", "-pr", "acme/app#42"}
+	review := func(by, sha string) []string {
+		return []string{"review", "add", "-task", "1", "-pr", "acme/app#42", "-sha", sha, "-by", by}
+	}
+	blocked := func(why string) {
+		t.Helper()
+		if r := e.sq(summary, finish...); r.code == 0 || !strings.Contains(r.stdout, why) {
+			t.Fatalf("se esperaba %q; code %d: %s", why, r.code, r.stdout)
+		}
+	}
+	e.gh.sha = "aaaaaaaa1"
+	blocked("falta que otro proveedor revise acme/app#42")
+
+	for _, c := range []struct {
+		name, stdin, want string
+		args              []string
+	}{
+		{"se revisa a sí mismo", verdict("approve"), "misma casa", review("claudeHub/claude-opus-5-6", "aaaaaaaa1")},
+		{"leyó otro commit", verdict("approve"), "hay que revisar el nuevo", review("codexHub/gpt-6.3-astra", "bbbbbbbb")},
+		{"no dice el commit", verdict("approve"), "-sha", review("codexHub/gpt-6.3-astra", "")},
+		{"respuesta sin veredicto", "Todo bien", "no es válida", review("codexHub/gpt-6.3-astra", "aaaaaaaa1")},
+	} {
+		if r := e.sq(c.stdin, c.args...); r.code == 0 || !strings.Contains(r.stderr, c.want) {
+			t.Errorf("%s: code %d: %s", c.name, r.code, r.stderr)
+		}
+	}
+
+	e.ok(verdict("request_changes"), review("codexHub/gpt-6.3-astra", "aaaaaaaa1")...)
+	blocked("pidió cambios")
+	e.gh.sha = "cccccccc2" // se corrige: el commit nuevo necesita su propia revisión
+	blocked("en su commit ccccccc")
+	if out := e.ok(verdict("approve"), review("codexHub/gpt-6.3-astra", "cccccccc")...); out["round"] != float64(2) {
+		t.Fatalf("out = %v", out)
+	}
+	if out := e.ok(summary, finish...); out["finished"] != true || b.state != "Finished" {
+		t.Fatalf("out = %v", out)
+	}
+}
+
+// El comentario de avance es uno solo y dice en qué paso va.
+func TestProgressIsOneLiveComment(t *testing.T) {
+	e, b := loopEnv(t)
+	e.ok("", "start", "-ref", "AI-9")
+	for _, c := range []struct{ step, note, want string }{
+		{"contrast", "coinciden en los repos", "paso 2 de 6"},
+		{"build", "", "- ✅ Contrastar con otro modelo · menos de 1 min — coinciden en los repos"},
+		{"test", "", "- ▶️ **Probar**"},
+		{"build", "", "paso 3 de 6"}, // una prueba falló: se vuelve a construir
+	} {
+		e.ok("", "progress", "-task", "1", "-step", c.step, "-note", c.note)
+		if len(b.comments) != 1 || !strings.Contains(b.live(), c.want) {
+			t.Fatalf("%s: se esperaba %q en\n%s", c.step, c.want, b.live())
+		}
+	}
+	if r := e.sq("", "progress", "-task", "1", "-step", "write"); r.code != 2 || !strings.Contains(r.stderr, "understand, contrast, build") {
+		t.Fatalf("un paso de informe no va en código; code %d: %s", r.code, r.stderr)
+	}
+	// Linear caído no frena el trabajo.
+	linearEndpoint = "http://127.0.0.1:1"
+	if out := e.ok("", "progress", "-task", "1", "-step", "test"); !strings.Contains(out["warning"].(string), "no se publicó el avance") {
 		t.Fatalf("out = %v", out)
 	}
 }
@@ -75,29 +209,18 @@ func TestContinuousModeKeepsTheDeployGate(t *testing.T) {
 	}
 }
 
-// Una duda no deja a nadie esperando: queda en Linear y la tarea se retoma
-// cuando vuelve a estar en curso.
-func TestLinearAskParksTheTask(t *testing.T) {
+// Una duda se pregunta en el hilo del harness; en Linear solo se ve que espera.
+func TestWaitingIsVisibleWithoutAskingInLinear(t *testing.T) {
 	e, b := loopEnv(t)
 	e.ok("", "start", "-ref", "AI-9")
-	out := e.ok("¿A o B? Recomiendo A.", "linear", "ask", "-task", "1")
-	if out["asked"] != true || b.state != "Blocked" || len(b.comments) != 1 {
+	out := e.ok("", "progress", "-task", "1", "-step", "waiting")
+	if !strings.Contains(out["next"].(string), "en este hilo") || len(b.posts()) != 0 || b.state != "In Progress" ||
+		!strings.Contains(b.live(), "espera una respuesta") || !strings.Contains(b.live(), "T3 Code") {
 		t.Fatalf("out = %v, tablero = %+v", out, b)
 	}
-	for _, body := range b.comments {
-		if !strings.Contains(body, "¿A o B? Recomiendo A.") || !strings.Contains(body, "se retoma sola") {
-			t.Fatalf("comentario = %s", body)
-		}
-	}
-	if out := e.ok("", "start", "-ref", "AI-9"); out["start"] != false || !strings.Contains(out["why"].(string), "bloqueada") {
-		t.Fatalf("out = %v", out)
-	}
-	b.state = "In Progress"
-	if out := e.ok("", "start", "-ref", "AI-9"); out["start"] != true || out["resumed"] != true {
-		t.Fatalf("out = %v", out)
-	}
-	if r := e.sq("", "linear", "ask", "-task", "1"); r.code == 0 {
-		t.Fatal("una pregunta vacía no se publica")
+	e.ok("", "progress", "-task", "1", "-step", "build")
+	if strings.Contains(b.live(), "espera una respuesta") || !strings.Contains(b.live(), "paso 3 de 6") {
+		t.Fatalf("al responder sigue: %s", b.live())
 	}
 }
 
@@ -113,6 +236,9 @@ func TestIgnoredChecksDoNotBlock(t *testing.T) {
 		t.Fatalf("un check propio en rojo sí frena; code %d: %s", r.code, r.stdout)
 	}
 	e.gh.checks = strings.Replace(e.gh.checks, `"name":"build"`, `"name":"CircleCI Pipeline"`, 1)
+	e.gh.sha = "aaaaaaaa1"
+	e.ok("A\nB", "criteria", "set", "-task", "1")
+	e.ok(verdict("approve"), "review", "add", "-task", "1", "-pr", "acme/app#42", "-sha", "aaaaaaaa1", "-by", "codexHub/gpt-6.3-astra")
 	if out := e.ok(summary, args...); out["finished"] != true || out["taskState"] != "pr_open" || b.state != "Finished" {
 		t.Fatalf("out = %v", out)
 	}
@@ -132,18 +258,5 @@ func TestGuessType(t *testing.T) {
 	}
 	if got := guessType(linear.Issue{Title: "Falla al entrar", Labels: []string{"Bug"}}); got != "bug" {
 		t.Errorf("la etiqueta de Linear también cuenta: %q", got)
-	}
-}
-
-// Una tarea bloqueada no se retoma esté donde esté su columna en el tablero.
-func TestBlockedTasksWaitWhereverTheColumnIs(t *testing.T) {
-	c := &config.Config{Linear: config.Linear{FinishedState: "Finished", BlockedState: "Blocked"}}
-	for _, position := range []float64{1, 9} {
-		blocked := linear.State{ID: "b", Name: "Blocked", Type: "started", Position: position}
-		target := linear.Target{Identifier: "AI-9", Mine: true, State: blocked,
-			States: []linear.State{blocked, {ID: "f", Name: "Finished", Type: "started", Position: 5}}}
-		if why := cannotStart(c, target); !strings.Contains(why, "bloqueada") {
-			t.Errorf("columna en %v: %q", position, why)
-		}
 	}
 }
