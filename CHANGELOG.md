@@ -20,6 +20,8 @@ El humano revisa el PR y decide el despliegue. Se activa por tipo de tarea, con
 - `sq repo list` y `sq repo prepare`: encuentra tus clones (`repos.dirs`) y
   crea, por tarea y repo, una copia de trabajo con su rama. No toca tu checkout
   y no copia credenciales de producción.
+- `sq repo clean`: borra las copias de las tareas cerradas, solo si no se
+  pierde nada (sin cambios sin guardar y con todo subido a GitHub).
 - `sq linear ask`: si falta una respuesta, la pregunta queda en la tarea y pasa
   a `linear.blocked_state`. Al volver a ponerla en curso, la squad la retoma.
 - `repos.ignored_checks`: checks de CI ajenos que no frenan un PR.
