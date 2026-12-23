@@ -63,9 +63,17 @@ func CLI(ctx context.Context, stdin []byte, env []string, args ...string) ([]byt
 type Client struct {
 	run      Runner
 	writeEnv []string
+	ignored  []string // checks de CI que no cuentan
 }
 
 func New(run Runner, writeEnv []string) *Client { return &Client{run: run, writeEnv: writeEnv} }
+
+// Ignoring devuelve el mismo cliente sin contar los checks con esos nombres.
+func (c *Client) Ignoring(checks []string) *Client {
+	out := *c
+	out.ignored = checks
+	return &out
+}
 
 // Summary es un PR tal como lo devuelve la búsqueda.
 type Summary struct {
@@ -196,6 +204,7 @@ func (c *Client) PullRequest(ctx context.Context, repo string, number int) (PR, 
 		return PR{}, fmt.Errorf("leer %s: %w", Ref(repo, number), err)
 	}
 	pr.Repo = repo
+	pr.Checks = pr.Checks.without(c.ignored)
 	files, err := c.run(ctx, nil, nil, "api", "--paginate",
 		fmt.Sprintf("repos/%s/pulls/%d/files", repo, number), "--jq", filesJQ)
 	if err != nil {
@@ -361,6 +370,19 @@ func summarize(items []rollupItem) Checks {
 			c.Failed = append(c.Failed, name)
 		}
 	}
+	return c
+}
+
+// without quita los checks con esos nombres que fallaron o siguen corriendo.
+// Uno que pasó no se quita: no hay nada que perdonarle.
+func (c Checks) without(names []string) Checks {
+	ignored := func(name string) bool {
+		return slices.ContainsFunc(names, func(n string) bool { return strings.EqualFold(n, name) })
+	}
+	before := len(c.Failed) + len(c.Pending)
+	c.Failed = slices.DeleteFunc(slices.Clone(c.Failed), ignored)
+	c.Pending = slices.DeleteFunc(slices.Clone(c.Pending), ignored)
+	c.Total -= before - len(c.Failed) - len(c.Pending)
 	return c
 }
 

@@ -35,7 +35,7 @@ var markRe = regexp.MustCompile(`sq-task:([^\s"\\@]+)@(\d{13})`)
 
 // leadsRe reconoce los comandos con los que un hilo dirige una tarea, a
 // diferencia de los que solo la consultan (task show, task list, pr show…).
-var leadsRe = regexp.MustCompile(`\bsq\s+(?:task\s+(?:add|move|classify)|delegate|pr\s+(?:verdict|post|merge|parts)|linear\s+finish)\b`)
+var leadsRe = regexp.MustCompile(`\bsq\s+(?:start|repo\s+prepare|task\s+(?:add|move|classify)|delegate|pr\s+(?:verdict|post|merge|parts)|linear\s+(?:finish|ask))\b`)
 
 // leadWarmup es cuánto antes de la primera marca se le cobra a la tarea: leer
 // la skill y la tarea es parte del trabajo; lo que el hilo conversó antes de

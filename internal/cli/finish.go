@@ -11,6 +11,7 @@ import (
 	"github.com/BryanSuarez/squadron-ai/internal/config"
 	"github.com/BryanSuarez/squadron-ai/internal/gate"
 	"github.com/BryanSuarez/squadron-ai/internal/github"
+	"github.com/BryanSuarez/squadron-ai/internal/linear"
 	"github.com/BryanSuarez/squadron-ai/internal/review"
 	"github.com/BryanSuarez/squadron-ai/internal/store"
 	"github.com/BryanSuarez/squadron-ai/internal/task"
@@ -60,12 +61,9 @@ func (a app) linearFinish(ctx context.Context, args []string) error {
 		return err
 	}
 	defer s.Close()
-	t, err := s.Task(ctx, *id)
+	t, target, err := a.ownIssue(ctx, c, s, *id)
 	if err != nil {
 		return err
-	}
-	if t.Kind != task.KindIssue {
-		return fmt.Errorf("%s es la revisión de un PR, no una tarea de Linear", t.Ref)
 	}
 	text, err := readInput(a.stdin, *file)
 	if err != nil {
@@ -91,13 +89,6 @@ func (a app) linearFinish(ctx context.Context, args []string) error {
 	cl, err := linearClient(c)
 	if err != nil {
 		return err
-	}
-	target, err := cl.Target(ctx, t.Ref)
-	if err != nil {
-		return err
-	}
-	if !target.Mine {
-		return fmt.Errorf("%s no está asignada a ti en Linear: sq solo cierra tus tareas", t.Ref)
 	}
 	state, err := target.Find(*to)
 	if err != nil {
@@ -135,13 +126,59 @@ func (a app) linearFinish(ctx context.Context, args []string) error {
 		// QA o producto ya la movieron más adelante: devolverla la sacaría
 		// de su cola.
 		out["note"] = fmt.Sprintf("la tarea ya estaba en %s: no se movió a %s", target.State.Name, state.Name)
-		return a.print(out)
+	} else {
+		if err := cl.Move(ctx, target.ID, state); err != nil {
+			return fmt.Errorf("el resumen quedó comentado, pero no se pudo mover %s a %s (repite el comando): %w", t.Ref, state.Name, err)
+		}
+		out["moved"], out["state"] = true, state.Name
 	}
-	if err := cl.Move(ctx, target.ID, state); err != nil {
-		return fmt.Errorf("el resumen quedó comentado, pero no se pudo mover %s a %s (repite el comando): %w", t.Ref, state.Name, err)
+	// Y también queda cerrada en sq: un paso menos que recordar. Con un PR
+	// abierto todavía falta que una persona lo mergee.
+	next := task.Done
+	if slices.ContainsFunc(pulls, func(pr github.PR) bool { return pr.State == "OPEN" }) {
+		next = task.PROpen
 	}
-	out["moved"], out["state"] = true, state.Name
+	path := []task.State{next}
+	if c.TaskTypes[t.Type].Autonomy >= gate.Continuous {
+		// En modo continuo un solo agente hizo todas las etapas: se recorren
+		// aquí. En los demás, saltarse QA o la revisión sigue sin permitirse.
+		path = []task.State{task.Planning, task.Implementing, task.QA, task.Reviewing, next}
+	}
+	if t, err = moveVia(ctx, s, t, "cerrada en Linear", path...); err != nil {
+		return err
+	}
+	out["taskState"] = t.State
 	return a.print(out)
+}
+
+// closedInLinear impide dar por cerrada en sq una tarea entregada que en
+// Linear sigue abierta: para el equipo, lo que no se ve en Linear no está
+// terminado. No depende de que el agente recuerde el último paso.
+func closedInLinear(ctx context.Context, c *config.Config, t store.Task, to task.State, st gate.Status) error {
+	delivered := to == task.Done || (to == task.Closed && st.Approved(gate.Delivery))
+	if t.Kind != task.KindIssue || !delivered || c.Linear.FinishedState == "" {
+		return nil
+	}
+	cl, err := linearClient(c)
+	if errors.Is(err, linear.ErrNoKey) {
+		return nil // esta instalación no usa Linear
+	}
+	if err != nil {
+		return err
+	}
+	target, err := cl.Target(ctx, t.Ref)
+	if err != nil {
+		return fmt.Errorf("no se pudo comprobar en Linear si %s está cerrada: %w", t.Ref, err)
+	}
+	state, err := target.Find(c.Linear.FinishedState)
+	if err != nil {
+		return err
+	}
+	if !target.Mine || target.Ahead(state) {
+		return nil
+	}
+	return fmt.Errorf("%s sigue en %s en Linear: ciérrala antes con sq linear finish -task %d, que comenta el resumen y la mueve a %s",
+		t.Ref, target.State.Name, t.ID, state.Name)
 }
 
 // finishBlockers es lo que falta para dar una tarea por terminada.

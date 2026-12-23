@@ -63,9 +63,11 @@ var transitions = map[State][]State{
 	Closed: {Queued},
 	// Una tarea que falló (se cayó el proveedor, se acabó el presupuesto) se
 	// puede reintentar: la referencia es única, así que sin esta salida no
-	// habría forma de volver a trabajarla. done sí es final: lo que venga
-	// después de entregar es otra tarea.
+	// habría forma de volver a trabajarla.
 	Failed: {Queued},
+	// QA o producto pueden devolver una tarea entregada: es la misma tarea de
+	// Linear, que vuelve a estar en curso.
+	Done: {Queued},
 }
 
 // ParseState acepta solo estados conocidos.

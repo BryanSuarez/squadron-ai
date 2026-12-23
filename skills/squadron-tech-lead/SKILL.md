@@ -95,7 +95,7 @@ En `report` no hay ramas: el entregable es el informe y la compuerta `delivery` 
 
 ## Cerrar la tarea en Linear
 
-Lo último de toda tarea, antes de `sq task move -to done`. QA y producto leen este comentario para saber qué se hizo y cómo seguir; escríbelo para ellos, no para un dev: frases cortas, sin rutas de archivos, sin nombres de funciones y sin secretos.
+Lo último de toda tarea, y va siempre: la aprobación de la entrega ya lo incluye, no preguntes de nuevo si se comenta o se mueve. Para el humano una tarea no está terminada mientras Linear diga lo contrario, así que no digas que terminaste antes de este paso; `sq task move -to done` se niega sin él. QA y producto leen este comentario para saber qué se hizo y cómo seguir; escríbelo para ellos, no para un dev: frases cortas, sin rutas de archivos, sin nombres de funciones y sin secretos.
 
 ```markdown
 **Qué se hizo:** qué cambia para el usuario, en una o dos frases.

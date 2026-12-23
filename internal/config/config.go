@@ -44,6 +44,29 @@ type Config struct {
 	// precio, el consumo de ese modelo no suma al tope de gasto y sq lo avisa.
 	Pricing map[string]usage.Price `yaml:"pricing"`
 	Linear  Linear                 `yaml:"linear"`
+	Repos   Repos                  `yaml:"repos"`
+}
+
+// Repos dice dónde están los clones en los que trabaja la squad.
+type Repos struct {
+	// Dirs son las carpetas que contienen los clones; ~ es tu HOME.
+	Dirs []string `yaml:"dirs"`
+	// IgnoredChecks son checks de CI ajenos al repo (una integración a medio
+	// quitar): su resultado no frena ni aprueba un PR.
+	IgnoredChecks []string `yaml:"ignored_checks"`
+}
+
+// Expanded devuelve Dirs con ~ resuelto.
+func (r Repos) Expanded() []string {
+	home, err := os.UserHomeDir()
+	out := make([]string, 0, len(r.Dirs))
+	for _, d := range r.Dirs {
+		if rest, ok := strings.CutPrefix(d, "~"); ok && err == nil {
+			d = filepath.Join(home, rest)
+		}
+		out = append(out, d)
+	}
+	return out
 }
 
 // Linear configura el acceso directo a Linear (sq linear …).
@@ -58,6 +81,9 @@ type Linear struct {
 	// FinishedState es el estado al que sq linear finish mueve una tarea
 	// terminada, para que QA o producto la tomen desde ahí.
 	FinishedState string `yaml:"finished_state"`
+	// BlockedState es el estado al que sq linear ask mueve una tarea que
+	// espera una respuesta.
+	BlockedState string `yaml:"blocked_state"`
 	// Comments: ask (por defecto) pide al humano aprobar cada resumen antes
 	// de comentarlo en la tarea; auto lo publica directo.
 	Comments string `yaml:"comments"`
@@ -159,7 +185,8 @@ var issueKey = regexp.MustCompile(`^[A-Z][A-Z0-9]{0,9}$`)
 type TaskType struct {
 	Description string   `yaml:"description"`
 	Roles       []string `yaml:"roles"`
-	// Autonomy: 0 copiloto, 1 supervisado, 2 autónomo. Se sube con historial.
+	// Autonomy: 0 copiloto, 1 supervisado, 2 autónomo, 3 continuo. Se sube
+	// con historial, salvo que el humano decida otra cosa.
 	Autonomy int `yaml:"autonomy"`
 }
 
@@ -266,8 +293,8 @@ func (c *Config) Validate() error {
 	}
 	for _, name := range slices.Sorted(maps.Keys(c.TaskTypes)) {
 		tt := c.TaskTypes[name]
-		if tt.Autonomy < 0 || tt.Autonomy > 2 {
-			errs = append(errs, fmt.Errorf("task_types.%s: autonomy %d fuera de 0..2", name, tt.Autonomy))
+		if tt.Autonomy < 0 || tt.Autonomy > 3 {
+			errs = append(errs, fmt.Errorf("task_types.%s: autonomy %d fuera de 0..3", name, tt.Autonomy))
 		}
 		if len(tt.Roles) == 0 {
 			errs = append(errs, fmt.Errorf("task_types.%s: sin roles", name))

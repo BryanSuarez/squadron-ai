@@ -3,6 +3,12 @@
 Lo que cambia en cada versión de `sq`, de la más nueva a la más vieja. Las
 versiones siguen `vMAYOR.MENOR.PARCHE`; `sq update` instala la última.
 
+## Sin publicar
+
+- `sq task move -to done` (o `closed`, si la entrega está aprobada) se niega
+  mientras la tarea siga abierta en Linear: primero va `sq linear finish`. Así
+  una tarea terminada siempre queda con su resumen y en su estado.
+
 ## v0.7.0 — 2026-12-22
 
 ### Al actualizar
